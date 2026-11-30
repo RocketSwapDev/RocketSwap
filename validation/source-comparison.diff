@@ -1,0 +1,2221 @@
+--- 6.0/src/app/AppState.h
++++ 67.0/src/app/AppState.h
+@@ -58,6 +58,7 @@
+     bool minimiseToTray = false;
+     bool launchOnStartup = false;
+     bool discordRichPresence = false;
++    bool automaticCertificateRemoval = false;
+     bool sidebarCollapsed = false;
+     bool ownedInventorySynced = false;
+ 
+
+--- 6.0/src/app/Application.cpp
++++ 67.0/src/app/Application.cpp
+@@ -71,6 +71,7 @@
+             : (storedBackground == 4 ? 2 : std::clamp(storedBackground, 0, 1));
+         p.showTooltips = true;
+         p.discordRichPresence = j.value("discordRichPresence", p.discordRichPresence);
++        p.automaticCertificateRemoval = j.value("automaticCertificateRemoval", false);
+         p.ownedInventorySynced = j.value("ownedInventorySynced", false);
+         p.languageIndex = std::clamp(j.value("language", p.languageIndex), 0, static_cast<int>(LanguageNames().size()) - 1);
+     } catch (...) {}
+@@ -86,8 +87,16 @@
+             {"animatedBackground",p.animatedBackground},
+             {"backgroundOptionsVersion",4},
+             {"ownedInventorySynced",p.ownedInventorySynced},
+-            {"discordRichPresence",p.discordRichPresence}};
+-        std::ofstream output(path, std::ios::binary | std::ios::trunc); output << j.dump(2);
++            {"discordRichPresence",p.discordRichPresence},
++            {"automaticCertificateRemoval",p.automaticCertificateRemoval}};
++        // Helpers read preferences during shutdown; publish complete JSON atomically.
++        auto temporary = path; temporary += L".tmp";
++        {
++            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
++            output << j.dump(2); output.close();
++            if (!output) return;
++        }
++        MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+     } catch (...) {}
+ }
+ 
+@@ -704,14 +713,17 @@
+         return 1;
+     }
+     bool savedPresencePreference=state_.preferences.discordRichPresence;
++    bool savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+     while (window_.PumpMessages()) {
+         PollBuildAuthorization();
+         // Presence is a background service, not a drawing feature. Starting
+         // minimized or minimizing after toggling it must not skip activation.
+         discordPresence_.SetEnabled(state_.preferences.discordRichPresence,ConnectedDiscordUserId());
+-        if(savedPresencePreference!=state_.preferences.discordRichPresence) {
++        if(savedPresencePreference!=state_.preferences.discordRichPresence
++            || savedCertificatePreference!=state_.preferences.automaticCertificateRemoval) {
+             SavePreferences(state_.preferences);
+             savedPresencePreference=state_.preferences.discordRichPresence;
++            savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+         }
+         ui::PollHelperErrors();
+         GameFpsOverlay::Instance().Tick();
+
+--- 6.0/src/backend/PlaceholderBackend.cpp
++++ 67.0/src/backend/PlaceholderBackend.cpp
+@@ -8,6 +8,10 @@
+ #include "backend/Services.h"
+ #include "backend/LobbyBackgrounds.h"
+ #include "backend/MenuCustomization.h"
++#include "backend/NativeAvatar.h"
++#include "backend/NativeUnderglow.h"
++#include "backend/NativePing.h"
++#include "backend/NativeInventory.h"
+ #include "backend/TrackerPreference.h"
+ #include "backend/CatalogPaintability.h"
+ #include "backend/RankLaunchConfig.h"
+@@ -3161,6 +3165,23 @@
+             ~LaunchGuard() { value.store(false); }
+         } launchGuard{launchInProgress};
+         const auto launchRoot = platform == LaunchPlatform::Steam ? SteamRocketLeagueRoot() : EpicRocketLeagueRoot();
++        const auto inventoryRecovery = RestoreNativeInventory(ExecutableFolder() / L"assets");
++        if (!inventoryRecovery.first) { lastError_ = inventoryRecovery.second; return false; }
++        const auto pingRecovery = RestoreNativePing(ExecutableFolder() / L"assets");
++        if (!pingRecovery.first) { lastError_ = pingRecovery.second; return false; }
++        const auto avatarRecovery = RestoreNativeAvatar(ExecutableFolder() / L"assets");
++        if (!avatarRecovery.first) { lastError_ = avatarRecovery.second; return false; }
++        if (LoadNativeAvatar().enabled) {
++            wchar_t profileData[32768]{};
++            if (GetEnvironmentVariableW(L"LOCALAPPDATA", profileData, 32768)) {
++                std::ifstream rankConfig(std::filesystem::path(profileData) / L"RocketSwapRS/rank-spoof.tsv");
++                std::string rankLine;
++                if (std::getline(rankConfig, rankLine) && RankDisplayRequested(rankLine)) {
++                    lastError_ = "Native profile pictures and Rank Spoofer currently change the same menu. Turn off one before launching.";
++                    return false;
++                }
++            }
++        }
+         const auto menuRecovery = RestoreRemovedMenuText(launchRoot, ExecutableFolder() / L"assets");
+         if (!menuRecovery.first) { lastError_ = "Original menu restoration failed: " + menuRecovery.second; return false; }
+         RestoreUnsafeMenuTicker(platform);
+@@ -3173,7 +3194,7 @@
+         // MMR enrichment is optional. A protected/missing stats config must
+         // never prevent Rocket League itself from launching.
+         if (!tracker::ConfigureStatsApi(launchRoot))
+-            rs::ui::LogWarning("Profile picture and tracking", "Game tracking could not be configured. Match and replay profile pictures may be unavailable. [RS-P03]");
++            rs::ui::LogWarning("Game tracking", "Game tracking could not be configured. Match overlays may be unavailable. [RS-P03]");
+         bool introBrandingInstalled = false;
+         if (platform != LaunchPlatform::Heroic) {
+             const bool recoveryWasPending =
+@@ -3210,87 +3231,6 @@
+         // command line. It also watches this RocketSwap process and cleans up
+         // immediately if the app is force-closed.
+         wchar_t localData[MAX_PATH]{};
+-        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localData, MAX_PATH) > 0) {
+-            const auto dataRoot = std::filesystem::path(localData) / L"RocketSwapRS";
+-            const auto nameConfig = dataRoot / L"name-spoof.tsv";
+-            std::ifstream input(nameConfig, std::ios::binary);
+-            std::string line;
+-            bool nameEnabled = false;
+-            if (input && std::getline(input, line) && !line.empty() && line[0] == '1') {
+-                std::vector<std::string> fields; size_t start = 0;
+-                while (true) {
+-                    const size_t tab = line.find('\t', start);
+-                    fields.push_back(line.substr(start, tab == std::string::npos ? tab : tab - start));
+-                    if (tab == std::string::npos) break;
+-                    start = tab + 1;
+-                }
+-                if (fields.size() < 3 || fields[1].size() != 32 || fields[2].empty()) {
+-                    lastError_ = "Name Spoofer is enabled but its account ID or display name is invalid.";
+-                    return false;
+-                }
+-                nameEnabled = true;
+-            }
+-            bool fakeFriendsEnabled = false;
+-            {
+-                std::ifstream fakeInput(dataRoot / L"fake-friends.json", std::ios::binary);
+-                try {
+-                    nlohmann::json fakeConfig;
+-                    if (fakeInput) fakeInput >> fakeConfig;
+-                    if (fakeConfig.contains("friends") && fakeConfig["friends"].is_array()) {
+-                        fakeFriendsEnabled = std::any_of(
+-                            fakeConfig["friends"].begin(), fakeConfig["friends"].end(),
+-                            [](const nlohmann::json& item) {
+-                                return item.is_object() && item.value("active", true) &&
+-                                       item.value("accountId", std::string{}).size() == 32 &&
+-                                       !item.value("displayName", std::string{}).empty();
+-                            });
+-                    }
+-                } catch (...) {
+-                    fakeFriendsEnabled = false;
+-                }
+-            }
+-            if (nameEnabled || fakeFriendsEnabled) {
+-                activeNameHelper = ExecutableFolder() / L"assets" / L"tools" / L"name-spoof" /
+-                                   L"RocketSwap.NameSpoofBridge.exe";
+-                if (!std::filesystem::is_regular_file(activeNameHelper)) {
+-                    lastError_ = "The local Epic display helper is missing.";
+-                    return false;
+-                }
+-                StopProcesses(L"RocketSwap.NameSpoofBridge.exe");
+-                RunHelperCleanup(activeNameHelper);
+-                const auto ready = dataRoot / L"NameSpoofing" / L"ready";
+-                std::error_code readyError;
+-                std::filesystem::remove(ready, readyError);
+-                auto quote = [](const std::wstring& text) { return L"\"" + text + L"\""; };
+-                std::wstring command = quote(activeNameHelper.wstring()) + L" run-config " +
+-                                       std::to_wstring(GetCurrentProcessId());
+-                STARTUPINFOW si{sizeof(si)}; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
+-                PROCESS_INFORMATION pi{};
+-                if (!CreateProcessW(activeNameHelper.c_str(), command.data(), nullptr, nullptr, FALSE,
+-                                    CREATE_NO_WINDOW, nullptr, activeNameHelper.parent_path().c_str(), &si, &pi)) {
+-                    lastError_ = "The Name Spoofer helper could not start.";
+-                    return false;
+-                }
+-                CloseHandle(pi.hThread);
+-                bool helperExited = false; DWORD helperCode = 0;
+-                for (int attempt = 0; attempt < 200 && !std::filesystem::is_regular_file(ready); ++attempt) {
+-                    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
+-                        helperExited = true; GetExitCodeProcess(pi.hProcess, &helperCode); break;
+-                    }
+-                    Sleep(100);
+-                }
+-                CloseHandle(pi.hProcess);
+-                if (!std::filesystem::is_regular_file(ready)) {
+-                    StopProcesses(L"RocketSwap.NameSpoofBridge.exe");
+-                    RunHelperCleanup(activeNameHelper);
+-                    lastError_ = helperExited
+-                        ? "The local Epic display helper stopped before becoming ready (exit code " + std::to_string(helperCode) + ")."
+-                        : "The local Epic display helper did not become ready within 20 seconds.";
+-                    return false;
+-                }
+-                nameProxyArmed = true;
+-            }
+-        }
+         if (GetEnvironmentVariableW(L"LOCALAPPDATA", localData, MAX_PATH) > 0) {
+             const auto config = std::filesystem::path(localData) / L"RocketSwapRS" / L"rank-spoof.tsv";
+             std::ifstream input(config, std::ios::binary); std::string line;
+@@ -3357,6 +3297,112 @@
+                 }
+             }
+         }
++        // LaunchPage owns underglow before colors and item/title preparation.
++        // Rebuilding or restoring it here would overwrite those later layers.
++        const auto nativeInventory = PrepareNativeInventory(launchRoot, ExecutableFolder() / L"assets");
++        if (!nativeInventory.first) { lastError_ = nativeInventory.second; rollbackNameProxy(); return false; }
++        bool rollbackInventory = true;
++        struct InventoryGuard {
++            bool& rollback;
++            ~InventoryGuard() { if (rollback) RestoreNativeInventory(ExecutableFolder() / L"assets"); }
++        } inventoryGuard{rollbackInventory};
++        const auto nativePing = PrepareNativePing(launchRoot, ExecutableFolder() / L"assets");
++        if (!nativePing.first) { lastError_ = nativePing.second; rollbackNameProxy(); return false; }
++        bool rollbackPing = true;
++        struct PingGuard {
++            bool& rollback;
++            ~PingGuard() { if (rollback) RestoreNativePing(ExecutableFolder() / L"assets"); }
++        } pingGuard{rollbackPing};
++        const auto nativeAvatar = PrepareNativeAvatar(launchRoot, ExecutableFolder() / L"assets");
++        if (!nativeAvatar.first) { lastError_ = nativeAvatar.second; rollbackNameProxy(); return false; }
++        bool rollbackAvatar = true;
++        struct AvatarGuard {
++            bool& rollback;
++            ~AvatarGuard() { if (rollback) RestoreNativeAvatar(ExecutableFolder() / L"assets"); }
++        } avatarGuard{rollbackAvatar};
++        // Start the display proxy after file preparation. Its game-start
++        // timeout must cover launcher startup, never package patching.
++        if (GetEnvironmentVariableW(L"LOCALAPPDATA", localData, MAX_PATH) > 0) {
++            const auto dataRoot = std::filesystem::path(localData) / L"RocketSwapRS";
++            const auto nameConfig = dataRoot / L"name-spoof.tsv";
++            std::ifstream input(nameConfig, std::ios::binary);
++            std::string line;
++            bool nameEnabled = false;
++            if (input && std::getline(input, line) && !line.empty() && line[0] == '1') {
++                std::vector<std::string> fields; size_t start = 0;
++                while (true) {
++                    const size_t tab = line.find('\t', start);
++                    fields.push_back(line.substr(start, tab == std::string::npos ? tab : tab - start));
++                    if (tab == std::string::npos) break;
++                    start = tab + 1;
++                }
++                if (fields.size() < 3 || fields[1].size() != 32 || fields[2].empty()) {
++                    lastError_ = "Name Spoofer is enabled but its account ID or display name is invalid.";
++                    return false;
++                }
++                nameEnabled = true;
++            }
++            bool fakeFriendsEnabled = false;
++            {
++                std::ifstream fakeInput(dataRoot / L"fake-friends.json", std::ios::binary);
++                try {
++                    nlohmann::json fakeConfig;
++                    if (fakeInput) fakeInput >> fakeConfig;
++                    if (fakeConfig.contains("friends") && fakeConfig["friends"].is_array()) {
++                        fakeFriendsEnabled = std::any_of(
++                            fakeConfig["friends"].begin(), fakeConfig["friends"].end(),
++                            [](const nlohmann::json& item) {
++                                return item.is_object() && item.value("active", true) &&
++                                       item.value("accountId", std::string{}).size() == 32 &&
++                                       !item.value("displayName", std::string{}).empty();
++                            });
++                    }
++                } catch (...) {
++                    fakeFriendsEnabled = false;
++                }
++            }
++            if (nameEnabled || fakeFriendsEnabled) {
++                activeNameHelper = ExecutableFolder() / L"assets" / L"tools" / L"name-spoof" /
++                                   L"RocketSwap.NameSpoofBridge.exe";
++                if (!std::filesystem::is_regular_file(activeNameHelper)) {
++                    lastError_ = "The local Epic display helper is missing.";
++                    return false;
++                }
++                StopProcesses(L"RocketSwap.NameSpoofBridge.exe");
++                RunHelperCleanup(activeNameHelper);
++                const auto ready = dataRoot / L"NameSpoofing" / L"ready";
++                std::error_code readyError;
++                std::filesystem::remove(ready, readyError);
++                auto quote = [](const std::wstring& text) { return L"\"" + text + L"\""; };
++                std::wstring command = quote(activeNameHelper.wstring()) + L" run-config " +
++                                       std::to_wstring(GetCurrentProcessId());
++                STARTUPINFOW si{sizeof(si)}; si.dwFlags = STARTF_USESHOWWINDOW; si.wShowWindow = SW_HIDE;
++                PROCESS_INFORMATION pi{};
++                if (!CreateProcessW(activeNameHelper.c_str(), command.data(), nullptr, nullptr, FALSE,
++                                    CREATE_NO_WINDOW, nullptr, activeNameHelper.parent_path().c_str(), &si, &pi)) {
++                    lastError_ = "The Name Spoofer helper could not start.";
++                    return false;
++                }
++                CloseHandle(pi.hThread);
++                bool helperExited = false; DWORD helperCode = 0;
++                for (int attempt = 0; attempt < 200 && !std::filesystem::is_regular_file(ready); ++attempt) {
++                    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_OBJECT_0) {
++                        helperExited = true; GetExitCodeProcess(pi.hProcess, &helperCode); break;
++                    }
++                    Sleep(100);
++                }
++                CloseHandle(pi.hProcess);
++                if (!std::filesystem::is_regular_file(ready)) {
++                    StopProcesses(L"RocketSwap.NameSpoofBridge.exe");
++                    RunHelperCleanup(activeNameHelper);
++                    lastError_ = helperExited
++                        ? "The local Epic display helper stopped before becoming ready (exit code " + std::to_string(helperCode) + ")."
++                        : "The local Epic display helper did not become ready within 20 seconds.";
++                    return false;
++                }
++                nameProxyArmed = true;
++            }
++        }
+         const wchar_t* target = platform == LaunchPlatform::Steam
+                                     ? L"steam://rungameid/252950"
+                                     : platform == LaunchPlatform::Epic
+@@ -3382,11 +3428,22 @@
+         // application/game-exit watchdog owns their eventual restoration.
+         rollbackIntroBranding = false;
+         rollbackMenuTicker = false;
++        rollbackAvatar = false;
++        rollbackPing = false;
++        rollbackInventory = false;
+         return true;
+     }
+     bool RestoreIntroBranding() override { return RestoreIntroLogoFiles(lastError_); }
+     bool RestoreMenuAdvertisement() override {
+         lastError_.clear();
++        const auto inventory = RestoreNativeInventory(ExecutableFolder() / L"assets");
++        if (!inventory.first) { lastError_ = inventory.second; return false; }
++        const auto ping = RestoreNativePing(ExecutableFolder() / L"assets");
++        if (!ping.first) { lastError_ = ping.second; return false; }
++        const auto underglow = RestoreNativeUnderglow(ExecutableFolder() / L"assets");
++        if (!underglow.first) { lastError_ = underglow.second; return false; }
++        const auto avatar = RestoreNativeAvatar(ExecutableFolder() / L"assets");
++        if (!avatar.first) { lastError_ = avatar.second; return false; }
+         bool ok = true;
+         for (const auto& root : {EpicRocketLeagueRoot(), SteamRocketLeagueRoot()}) {
+             std::string detail;
+
+--- 6.0/src/backend/TrackerRuntime.cpp
++++ 67.0/src/backend/TrackerRuntime.cpp
+@@ -1,7 +1,6 @@
+ #include "backend/ControllerInput.h"
+ #include "backend/CustomSounds.h"
+ #include "backend/TrackerRuntime.h"
+-#include "backend/MenuAvatarLayout.h"
+ #include "backend/PlayerPlatform.h"
+ #include "backend/OverlayRatingPolicy.h"
+ #include "backend/StatsApiConfig.h"
+@@ -409,23 +408,18 @@
+            RankBarWidth(layout.iconPx) + gap;
+ }
+ 
+-// Local-only custom profile picture. The image never leaves this PC; it is
+-// composited over Rocket League's local player card and scoreboard slots.
+-struct PfpConfig {
+-    bool enabled = false;
+-    bool scoreboard = true;
+-    bool goalReplay = true;
+-    std::string account;
+-    std::filesystem::path image;
++// Shared placement settings for the remaining scoreboard overlays.
++struct ScoreboardSettings {
+     double scale = 1.0;
+     double displayScale = 1.0;
+     int keyboardScoreboardVk = VK_TAB;
+     WORD controllerScoreboardButton = XINPUT_GAMEPAD_BACK;
+ };
+ 
+-PfpConfig LoadPfpConfig() {
+-    PfpConfig config;
+-    std::ifstream input(LocalData() / L"Profiles" / L"avatar.tsv", std::ios::binary);
++ScoreboardSettings LoadScoreboardSettings() {
++    ScoreboardSettings config;
++    std::ifstream input(LocalData() / L"Profiles" / L"interface.tsv", std::ios::binary);
++    if (!input) input.open(LocalData() / L"Profiles" / L"avatar.tsv", std::ios::binary);
+     std::string line;
+     if (!std::getline(input, line)) return config;
+     std::vector<std::string> fields;
+@@ -437,14 +431,9 @@
+         offset = tab + 1;
+     }
+     if (fields.size() < 3) return config;
+-    config.enabled = fields[0] == "1";
+-    config.account = fields[1].empty() ? "local" : fields[1];
+-    config.image = WideUtf8(fields[2]);
+     if (fields.size() >= 4) {
+         try { config.scale = std::clamp(std::stod(fields[3]), 0.5, 1.0); } catch (...) {}
+     }
+-    if (fields.size() >= 5) config.scoreboard = fields[4] != "0";
+-    if (fields.size() >= 6) config.goalReplay = fields[5] != "0";
+     if (fields.size() >= 7) {
+         try { config.displayScale = std::clamp(std::stod(fields[6]), 0.9, 1.0); } catch (...) {}
+     }
+@@ -461,21 +450,10 @@
+     // Older builds wrote the implicit 0.75 default without a scale selector.
+     // Reference-app calibration starts at Rocket League's 100% interface scale.
+     if (fields.size() < 7 && std::abs(config.scale - 0.75) < 0.001) config.scale = 1.0;
+-    std::error_code imageError;
+-    static std::filesystem::path reportedMissingImage;
+-    static bool missingImageReported = false;
+-    if (config.enabled && !std::filesystem::is_regular_file(config.image, imageError)) {
+-        if (!missingImageReported || reportedMissingImage != config.image) {
+-            rs::ui::LogError("Profile picture", "Your saved picture is missing or inaccessible. Upload it again in Overlays > Profile picture. [RS-P02]");
+-            reportedMissingImage = config.image;
+-            missingImageReported = true;
+-        }
+-        config.enabled = false;
+-    } else if (config.enabled) { reportedMissingImage.clear(); missingImageReported = false; }
+     return config;
+ }
+ 
+-bool ScoreboardHeld(const PfpConfig& config) {
++bool ScoreboardHeld(const ScoreboardSettings& config) {
+     if (config.keyboardScoreboardVk > 0 &&
+         (GetAsyncKeyState(config.keyboardScoreboardVk) & 0x8000) != 0) return true;
+     const auto buttons = rs::backend::ControllerButtons();
+@@ -484,374 +462,9 @@
+     return false;
+ }
+ 
+-bool ScoreboardVisible(const Live& live, const PfpConfig& config) {
++bool ScoreboardVisible(const Live& live, const ScoreboardSettings& config) {
+     return live.active && ScoreboardHeld(config);
+ }
+-
+-class PfpOverlay {
+-public:
+-    ~PfpOverlay() { Reset(); }
+-
+-    void Sync(const Live& live) {
+-        const PfpConfig config = LoadPfpConfig();
+-        RECT game{};
+-        const auto now = Clock::now();
+-        if (live.startedAt != observedMatchStart_) {
+-            observedMatchStart_ = live.startedAt;
+-            stablePlacementValid_ = false;
+-            candidatePlacementValid_ = false;
+-            lastLocalSeen_ = {};
+-        }
+-        const bool scoreboard = config.scoreboard && live.active && ScoreboardHeld(config);
+-        if (scoreboard) {
+-            if (!scoreboardWasHeld_) {
+-                firstOpenOffset_ = firstScoreboardOpen_;
+-                firstScoreboardOpen_ = false;
+-            }
+-            scoreboardWasHeld_ = true;
+-        } else {
+-            scoreboardWasHeld_ = false;
+-            if (!live.active) {
+-                firstScoreboardOpen_ = true;
+-                firstOpenOffset_ = false;
+-                stablePlacementValid_ = false;
+-                candidatePlacementValid_ = false;
+-            }
+-        }
+-        // Follow Rocket League's actual replay start/end events. This makes the
+-        // portrait appear with the SCORED BY card and disappear as soon as the
+-        // replay ends instead of guessing with a long post-goal timer.
+-        const bool goalCard = config.goalReplay && live.active && live.inGoalReplay &&
+-                              live.lastGoalWasLocal;
+-        if (!config.enabled || !RocketLeagueWindowForeground(game)) {
+-            menuCheckedAt_ = {};
+-            menuTracker_.Reset();
+-            Hide();
+-            return;
+-        }
+-        if (!scoreboard && !goalCard) {
+-            if (live.active || (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) {
+-                menuCheckedAt_ = {};
+-                menuTracker_.Reset();
+-                Hide();
+-                return;
+-            }
+-            // The Stats API doesn't report garage/lobby navigation. Detect the
+-            // actual local shell card, including its disappearance in submenus.
+-            if (RocketLeagueForeground(game)) SyncMenu(config, game, now);
+-            else { menuCheckedAt_ = {}; menuTracker_.Reset(); Hide(); }
+-            return;
+-        }
+-        menuCheckedAt_ = {};
+-        menuTracker_.Reset();
+-        const double viewportW = static_cast<double>(game.right - game.left);
+-        const double viewportH = static_cast<double>(game.bottom - game.top);
+-        const double interfaceScale = config.scale;
+-        const double displayScale = config.displayScale;
+-        const double combinedScale = interfaceScale * displayScale;
+-        const double displayBorder = (1.0 - displayScale) * 0.5;
+-
+-        // ChallengeCompleted's calibrated goal-replay portrait: a direct
+-        // percentage anchor and a 7%-of-height square. It is intentionally a
+-        // separate layout from the Tab scoreboard and is never used in menus.
+-        if (goalCard) {
+-            const double centerX = viewportW * (displayBorder +
+-                (0.5 + (0.398047 - 0.5) * interfaceScale) * displayScale);
+-            const double centerY = viewportH * (displayBorder +
+-                (1.0 + (0.835 - 1.0) * interfaceScale) * displayScale - 0.002);
+-            const double side = viewportH * 0.07 * combinedScale;
+-            Show(config.image,
+-                 game.left + static_cast<int>(std::lround(centerX - side * 0.5)),
+-                 game.top + static_cast<int>(std::lround(centerY - side * 0.5)),
+-                 std::max(1, static_cast<int>(std::lround(side))),
+-                 std::max(1, static_cast<int>(std::lround(side))));
+-            return;
+-        }
+-
+-        const auto target = std::find_if(live.players.begin(), live.players.end(),
+-            [&](const Player& player) {
+-                return (!live.primaryId.empty() && player.primaryId == live.primaryId) ||
+-                       (!live.name.empty() && player.name == live.name);
+-            });
+-        if (target == live.players.end()) {
+-            Hide();
+-            return;
+-        }
+-        lastLocalSeen_ = now;
+-        std::vector<const Player*> blue;
+-        std::vector<const Player*> orange;
+-        for (const auto& player : live.players)
+-            (player.team == 0 ? blue : orange).push_back(&player);
+-        auto byScore = [](const Player* a, const Player* b) { return a->score > b->score; };
+-        // ChallengeCompleted uses a stable TeamNum/Score ordering. Preserve
+-        // the bridge's player order when scores are tied so a local avatar
+-        // does not jump to a different row as teammates or bots join.
+-        std::stable_sort(blue.begin(), blue.end(), byScore);
+-        std::stable_sort(orange.begin(), orange.end(), byScore);
+-        const auto& team = target->team == 0 ? blue : orange;
+-        const auto rowIt = std::find(team.begin(), team.end(), &*target);
+-        if (rowIt == team.end()) { Hide(); return; }
+-        int row = static_cast<int>(rowIt - team.begin());
+-        int teamNumber = target->team;
+-        int blueCount = static_cast<int>(blue.size());
+-        int teamSize = std::clamp(static_cast<int>(std::max(blue.size(), orange.size())), 1, 4);
+-
+-        // Joining packets often alternate between incomplete rosters. Do not
+-        // paint anything until the local player's exact row has stayed stable;
+-        // this prevents the first few seconds from covering another player.
+-        const auto placementMatches = [](int aTeam, int aRow, int aSize, int aBlue,
+-                                         int bTeam, int bRow, int bSize, int bBlue) {
+-            return aTeam == bTeam && aRow == bRow && aSize == bSize && aBlue == bBlue;
+-        };
+-        if (!stablePlacementValid_) {
+-            if (!candidatePlacementValid_ ||
+-                !placementMatches(teamNumber, row, teamSize, blueCount, candidateTeam_,
+-                                  candidateRow_, candidateTeamSize_, candidateBlueCount_)) {
+-                candidateTeam_ = teamNumber; candidateRow_ = row;
+-                candidateTeamSize_ = teamSize; candidateBlueCount_ = blueCount;
+-                candidateSince_ = now; candidatePlacementValid_ = true;
+-            } else if (now - candidateSince_ >= std::chrono::milliseconds(700)) {
+-                stableTeam_ = candidateTeam_; stableRow_ = candidateRow_;
+-                stableTeamSize_ = candidateTeamSize_; stableBlueCount_ = candidateBlueCount_;
+-                stablePlacementValid_ = true; candidatePlacementValid_ = false;
+-            }
+-            if (!stablePlacementValid_) { Hide(); return; }
+-        } else if (!placementMatches(teamNumber, row, teamSize, blueCount,
+-                                     stableTeam_, stableRow_, stableTeamSize_, stableBlueCount_)) {
+-            if (!candidatePlacementValid_ ||
+-                !placementMatches(teamNumber, row, teamSize, blueCount, candidateTeam_,
+-                                  candidateRow_, candidateTeamSize_, candidateBlueCount_)) {
+-                candidateTeam_ = teamNumber; candidateRow_ = row;
+-                candidateTeamSize_ = teamSize; candidateBlueCount_ = blueCount;
+-                candidateSince_ = now; candidatePlacementValid_ = true;
+-            } else if (now - candidateSince_ >= std::chrono::milliseconds(300)) {
+-                stableTeam_ = candidateTeam_; stableRow_ = candidateRow_;
+-                stableTeamSize_ = candidateTeamSize_; stableBlueCount_ = candidateBlueCount_;
+-                candidatePlacementValid_ = false;
+-            }
+-            if (candidatePlacementValid_) { Hide(); return; }
+-        } else {
+-            candidatePlacementValid_ = false;
+-        }
+-        teamNumber = stableTeam_; row = stableRow_; teamSize = stableTeamSize_;
+-        blueCount = stableBlueCount_;
+-
+-        // Use ChallengeCompleted's exact avatar anchor: the local portrait is
+-        // attached to the calculated player row, immediately after the rank
+-        // icon and division bars. This covers every possible player slot and
+-        // automatically moves when the lobby size or score order changes.
+-        const NativeScoreboardLayout layout = ScoreboardLayout(
+-            static_cast<int>(viewportW), static_cast<int>(viewportH), interfaceScale,
+-            displayScale, teamSize, firstOpenOffset_);
+-        const double centerY = ScoreboardRowCenter(layout, teamNumber, row, blueCount);
+-        const double side = std::max(4.0, viewportH * 0.0435 * combinedScale);
+-        const double left = ScoreboardAvatarLeft(layout, static_cast<int>(viewportH));
+-        const double top = centerY + viewportH * 0.0003 - side * 0.5;
+-        Show(config.image,
+-             game.left + static_cast<int>(std::lround(left)),
+-             game.top + static_cast<int>(std::lround(top)),
+-             std::max(1, static_cast<int>(std::lround(side))),
+-             std::max(1, static_cast<int>(std::lround(side))));
+-    }
+-
+-    void Hide() { if (window_) ShowWindow(window_, SW_HIDE); }
+-
+-private:
+-    void SyncMenu(const PfpConfig& config, const RECT& game, Clock::time_point now) {
+-        const int width = game.right - game.left, height = game.bottom - game.top;
+-        const bool changed = !EqualRect(&game, &menuGame_) ||
+-            config.scale != menuInterfaceScale_ || config.displayScale != menuDisplayScale_;
+-        if (changed || now - menuCheckedAt_ >= std::chrono::milliseconds(25)) {
+-            menuCheckedAt_ = now;
+-            menuGame_ = game;
+-            menuInterfaceScale_ = config.scale;
+-            menuDisplayScale_ = config.displayScale;
+-            BITMAPINFO info{};
+-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+-            info.bmiHeader.biWidth = width;
+-            info.bmiHeader.biHeight = -height;
+-            info.bmiHeader.biPlanes = 1;
+-            info.bmiHeader.biBitCount = 32;
+-            info.bmiHeader.biCompression = BI_RGB;
+-            void* pixels = nullptr;
+-            HDC screen = GetDC(nullptr);
+-            HDC memory = CreateCompatibleDC(screen);
+-            HBITMAP capture = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+-            if (memory && capture && pixels) {
+-                const auto old = SelectObject(memory, capture);
+-                // No CAPTUREBLT: layered PFPs must not become detector input.
+-                if (BitBlt(memory, 0, 0, width, height, screen, game.left, game.top, SRCCOPY)) {
+-                    GdiFlush(); // DIB reads must wait for the queued capture to finish.
+-                    menuSlot_ = menuTracker_.Update(static_cast<const std::uint32_t*>(pixels),
+-                                              width, height, config.scale, config.displayScale);
+-                }
+-                else menuSlot_ = menuTracker_.Update(nullptr, width, height, config.scale, config.displayScale);
+-                SelectObject(memory, old);
+-            }
+-            if (capture) DeleteObject(capture);
+-            if (memory) DeleteDC(memory);
+-            ReleaseDC(nullptr, screen);
+-        }
+-        if (!menuSlot_) { Hide(); return; }
+-        Show(config.image, game.left + menuSlot_.x, game.top + menuSlot_.y,
+-             menuSlot_.side, menuSlot_.side, menuTracker_.Brightness());
+-    }
+-
+-    static LRESULT CALLBACK WindowProc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+-        return DefWindowProcW(window, message, wParam, lParam);
+-    }
+-
+-    bool EnsureWindow() {
+-        if (window_) return true;
+-        WNDCLASSEXW cls{sizeof(cls)};
+-        cls.lpfnWndProc = WindowProc;
+-        cls.hInstance = GetModuleHandleW(nullptr);
+-        cls.lpszClassName = L"RocketSwapNativePfpOverlay";
+-        RegisterClassExW(&cls);
+-        window_ = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE |
+-                                      WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+-                                  cls.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, nullptr,
+-                                  nullptr, cls.hInstance, nullptr);
+-        if (window_) SetWindowDisplayAffinity(window_, 0x00000011 /* WDA_EXCLUDEFROMCAPTURE */);
+-        return window_ != nullptr;
+-    }
+-
+-    bool LoadBitmap(const std::filesystem::path& path, int width, int height) {
+-        if (path == loadedPath_ && width == bitmapWidth_ && height == bitmapHeight_ && bitmap_)
+-            return true;
+-        IWICImagingFactory* factory = nullptr;
+-        IWICBitmapDecoder* decoder = nullptr;
+-        IWICBitmapFrameDecode* frame = nullptr;
+-        IWICBitmapClipper* clipper = nullptr;
+-        IWICBitmapScaler* scaler = nullptr;
+-        IWICFormatConverter* converter = nullptr;
+-        bool success = false;
+-        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+-                                       IID_PPV_ARGS(&factory))) &&
+-            SUCCEEDED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+-                WICDecodeMetadataCacheOnLoad, &decoder)) &&
+-            SUCCEEDED(decoder->GetFrame(0, &frame)) &&
+-            SUCCEEDED(factory->CreateBitmapClipper(&clipper))) {
+-            UINT sourceWidth=0,sourceHeight=0;frame->GetSize(&sourceWidth,&sourceHeight);
+-            const UINT crop=std::min(sourceWidth,sourceHeight);
+-            WICRect cropRect{static_cast<INT>((sourceWidth-crop)/2),
+-                             static_cast<INT>((sourceHeight-crop)/2),crop,crop};
+-            if (crop>0 && SUCCEEDED(clipper->Initialize(frame,&cropRect)) &&
+-            SUCCEEDED(factory->CreateBitmapScaler(&scaler)) &&
+-            SUCCEEDED(scaler->Initialize(clipper, static_cast<UINT>(width), static_cast<UINT>(height),
+-                                         WICBitmapInterpolationModeFant)) &&
+-            SUCCEEDED(factory->CreateFormatConverter(&converter)) &&
+-            SUCCEEDED(converter->Initialize(scaler, GUID_WICPixelFormat32bppPBGRA,
+-                WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom))) {
+-            BITMAPINFO info{};
+-            info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+-            info.bmiHeader.biWidth = width;
+-            info.bmiHeader.biHeight = -height;
+-            info.bmiHeader.biPlanes = 1;
+-            info.bmiHeader.biBitCount = 32;
+-            info.bmiHeader.biCompression = BI_RGB;
+-            void* pixels = nullptr;
+-            HDC screen = GetDC(nullptr);
+-            HBITMAP next = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
+-            ReleaseDC(nullptr, screen);
+-            if (next && pixels && SUCCEEDED(converter->CopyPixels(nullptr, width * 4,
+-                    static_cast<UINT>(width * height * 4), static_cast<BYTE*>(pixels)))) {
+-                if (bitmap_) DeleteObject(bitmap_);
+-                bitmap_ = next;
+-                loadedPath_ = path;
+-                bitmapWidth_ = width;
+-                bitmapHeight_ = height;
+-                success = true;
+-            } else if (next) DeleteObject(next);
+-            }
+-        }
+-        if (converter) converter->Release();
+-        if (scaler) scaler->Release();
+-        if (clipper) clipper->Release();
+-        if (frame) frame->Release();
+-        if (decoder) decoder->Release();
+-        if (factory) factory->Release();
+-        return success;
+-    }
+-
+-    void Show(const std::filesystem::path& path, int x, int y, int width, int height, double brightness = 1) {
+-        if (!EnsureWindow() || !LoadBitmap(path, width, height)) {
+-            if (failedImage_ != path) {
+-                failedImage_ = path;
+-                rs::ui::LogError("Profile picture", "The avatar could not be displayed. Re-upload a PNG or JPG image. [RS-P01]");
+-            }
+-            Hide(); return;
+-        }
+-        failedImage_.clear();
+-        HDC screen = GetDC(nullptr);
+-        HDC memory = CreateCompatibleDC(screen);
+-        const HGDIOBJ previous = SelectObject(memory, bitmap_);
+-        // Darken a temporary copy, preserving the original decoded PFP and its
+-        // alpha. Modal shading must not blend the default avatar back through.
+-        HDC shaded = nullptr;
+-        HBITMAP shadedBitmap = nullptr;
+-        HGDIOBJ shadedPrevious = nullptr;
+-        if (brightness < .98) {
+-            BITMAPINFO info{};
+-            info.bmiHeader = {sizeof(BITMAPINFOHEADER), width, -height, 1, 32, BI_RGB};
+-            void* bits = nullptr;
+-            shaded = CreateCompatibleDC(screen);
+-            shadedBitmap = CreateDIBSection(screen, &info, DIB_RGB_COLORS, &bits, nullptr, 0);
+-            if (shaded && shadedBitmap && bits) {
+-                shadedPrevious = SelectObject(shaded, shadedBitmap);
+-                BitBlt(shaded, 0, 0, width, height, memory, 0, 0, SRCCOPY);
+-                GdiFlush();
+-                auto* bytes = static_cast<BYTE*>(bits);
+-                for (int i = 0; i < width * height; ++i)
+-                    for (int channel = 0; channel < 3; ++channel)
+-                        bytes[i * 4 + channel] = static_cast<BYTE>(bytes[i * 4 + channel] * brightness);
+-            }
+-        }
+-        POINT destination{x, y};
+-        SIZE size{width, height};
+-        POINT source{};
+-        BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+-        UpdateLayeredWindow(window_, screen, &destination, &size, shadedPrevious ? shaded : memory, &source, 0, &blend,
+-                            ULW_ALPHA);
+-        if (shadedPrevious) SelectObject(shaded, shadedPrevious);
+-        if (shadedBitmap) DeleteObject(shadedBitmap);
+-        if (shaded) DeleteDC(shaded);
+-        SelectObject(memory, previous);
+-        DeleteDC(memory);
+-        ReleaseDC(nullptr, screen);
+-        SetWindowPos(window_, HWND_TOPMOST, x, y, width, height,
+-                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
+-    }
+-
+-    void Reset() {
+-        if (window_) DestroyWindow(window_);
+-        if (bitmap_) DeleteObject(bitmap_);
+-        window_ = nullptr;
+-        bitmap_ = nullptr;
+-    }
+-
+-    HWND window_ = nullptr;
+-    HBITMAP bitmap_ = nullptr;
+-    std::filesystem::path loadedPath_;
+-    int bitmapWidth_ = 0;
+-    int bitmapHeight_ = 0;
+-    bool scoreboardWasHeld_ = false;
+-    bool firstScoreboardOpen_ = true;
+-    bool firstOpenOffset_ = false;
+-    bool stablePlacementValid_ = false;
+-    bool candidatePlacementValid_ = false;
+-    int stableTeam_ = 0, stableRow_ = 0, stableTeamSize_ = 1, stableBlueCount_ = 1;
+-    int candidateTeam_ = 0, candidateRow_ = 0, candidateTeamSize_ = 1, candidateBlueCount_ = 1;
+-    Clock::time_point candidateSince_{};
+-    Clock::time_point lastLocalSeen_{};
+-    Clock::time_point observedMatchStart_{};
+-    Clock::time_point menuCheckedAt_{};
+-    RECT menuGame_{};
+-    MenuAvatarSlot menuSlot_{};
+-    std::filesystem::path failedImage_;
+-    MenuAvatarTracker menuTracker_;
+-    double menuInterfaceScale_ = 0, menuDisplayScale_ = 0;
+-};
+ 
+ // ---------------------------------------------------------------------------
+ // In-game Scoreboard overlay, painted with GDI+ into a layered window and
+@@ -985,9 +598,9 @@
+ 
+     void Sync(const Live& live) {
+         const OverlayEntry cfg = LoadOverlayEntry(platformsOnly_ ? "Player Platforms" : "Magic Rank");
+-        const PfpConfig pfp = LoadPfpConfig();
++        const ScoreboardSettings placement = LoadScoreboardSettings();
+         RECT game{};
+-        const bool scoreboard = ScoreboardVisible(live, pfp);
++        const bool scoreboard = ScoreboardVisible(live, placement);
+         if (!cfg.enabled || !scoreboard || live.players.empty() ||
+             !RocketLeagueWindowForeground(game)) {
+             scoreboardWasHeld_ = false;
+@@ -1005,7 +618,7 @@
+         scoreboardWasHeld_ = true;
+         if (Clock::now() - lastPaint_ < std::chrono::milliseconds(100)) return;
+         lastPaint_ = Clock::now();
+-        Paint(live, cfg, pfp, game);
++        Paint(live, cfg, placement, game);
+     }
+ 
+ private:
+@@ -1037,7 +650,7 @@
+         window_ = nullptr;
+     }
+ 
+-    void Paint(const Live& live, const OverlayEntry& cfg, const PfpConfig& scales,
++    void Paint(const Live& live, const OverlayEntry& cfg, const ScoreboardSettings& scales,
+                const RECT& game) {
+         if (!EnsureWindow()) return;
+         std::vector<const Player*> blue;
+@@ -1262,9 +875,9 @@
+ 
+     void Sync(const Live& live) {
+         const OverlayEntry cfg = LoadOverlayEntry("Scoreboard MMR");
+-        const PfpConfig pfp = LoadPfpConfig();
++        const ScoreboardSettings placement = LoadScoreboardSettings();
+         RECT game{};
+-        const bool scoreboard = ScoreboardVisible(live, pfp);
++        const bool scoreboard = ScoreboardVisible(live, placement);
+         if (!cfg.enabled || !scoreboard || live.players.empty() ||
+             !RocketLeagueWindowForeground(game)) {
+             scoreboardWasHeld_ = false;
+@@ -1279,7 +892,7 @@
+         scoreboardWasHeld_ = true;
+         if (Clock::now() - lastPaint_ < std::chrono::milliseconds(100)) return;
+         lastPaint_ = Clock::now();
+-        Paint(live, cfg, pfp, game);
++        Paint(live, cfg, placement, game);
+     }
+ 
+ private:
+@@ -1301,7 +914,7 @@
+     }
+     void Reset() { if (window_) DestroyWindow(window_); window_ = nullptr; }
+ 
+-    void Paint(const Live& live, const OverlayEntry& cfg, const PfpConfig& scales,
++    void Paint(const Live& live, const OverlayEntry& cfg, const ScoreboardSettings& scales,
+                const RECT& game) {
+         if (!EnsureWindow()) return;
+         std::vector<const Player*> blue, orange;
+@@ -1907,7 +1520,6 @@
+     MagicRankOverlay playerPlatforms{true};
+     PeakMmrOverlay peakMmr;
+     ScoreboardOverlay scoreboard;
+-    PfpOverlay profilePicture;
+     std::jthread worker;
+ 
+     explicit Impl(bool enabled) : trackingEnabled(enabled) {
+@@ -2228,7 +1840,6 @@
+         auto connectStarted = Clock::now();
+         std::string pending;
+         bool hasExporterPackets = false;
+-        const Live menuLive{};
+         auto disconnect = [&] {
+             if (socketHandle != INVALID_SOCKET) closesocket(socketHandle);
+             socketHandle = INVALID_SOCKET;
+@@ -2302,7 +1913,6 @@
+                 peakMmr.Hide();
+             }
+             sessionStatsOverlay.Sync(live);
+-            profilePicture.Sync(connected && hasExporterPackets ? live : menuLive);
+             std::this_thread::sleep_until(tick + std::chrono::milliseconds(25));
+         }
+         connected = false;
+@@ -2316,7 +1926,6 @@
+         magicRank.Hide();
+         playerPlatforms.Hide();
+         peakMmr.Hide();
+-        profilePicture.Hide();
+         CoUninitialize();
+     }
+ };
+
+--- 6.0/src/main.cpp
++++ 67.0/src/main.cpp
+@@ -28,6 +28,21 @@
+ }
+ 
+ void ClearRocketSwapProxy() {
++    // The helper may legitimately outlive an app restart while the game is
++    // open. Recover only an abandoned endpoint, never an active session.
++    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
++    if (snapshot == INVALID_HANDLE_VALUE) return;
++    PROCESSENTRY32W entry{sizeof(entry)};
++    bool helperRunning = false;
++    for (BOOL more = Process32FirstW(snapshot, &entry); more;
++         more = Process32NextW(snapshot, &entry)) {
++        if (_wcsicmp(entry.szExeFile, L"RocketSwap.NameSpoofBridge.exe") == 0) {
++            helperRunning = true;
++            break;
++        }
++    }
++    CloseHandle(snapshot);
++    if (helperRunning) return;
+     HKEY key{};
+     constexpr wchar_t path[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings";
+     if (RegOpenKeyExW(HKEY_CURRENT_USER, path, 0, KEY_QUERY_VALUE | KEY_SET_VALUE, &key) != ERROR_SUCCESS)
+@@ -89,9 +104,6 @@
+         MessageBoxW(nullptr, handoffError.c_str(), L"RocketSwap version switch", MB_OK | MB_ICONINFORMATION);
+         return 1;
+     }
+-    // A crash must never leave Windows routed through RocketSwap's retired local proxy.
+-    // Only our exact loopback endpoint is touched; every unrelated proxy is preserved.
+-    ClearRocketSwapProxy();
+     // Live preset codes remain available when Rocket League is already open.
+     // Individual file-changing features retain their own closed-game guards.
+     const HANDLE singleInstance = CreateMutexW(
+@@ -113,6 +125,9 @@
+         CloseHandle(singleInstance);
+         return 0;
+     }
++    // A second app invocation must only activate the existing window. It used
++    // to disable that instance's live name proxy before checking this mutex.
++    ClearRocketSwapProxy();
+     PrepareCrashNotice();
+     SetUnhandledExceptionFilter(UnhandledCrash);
+     if (!rs::app::EnsureDiscordAuthorization()) {
+
+--- 6.0/src/ui/pages/ItemSwappingPage.cpp
++++ 67.0/src/ui/pages/ItemSwappingPage.cpp
+@@ -1,4 +1,5 @@
+ #include "ui/pages/ItemSelection.h"
++#include "backend/SelectedItemSpawn.h"
+ #include "ui/pages/ItemSwappingPage.h"
+ #include "app/Localization.h"
+ 
+@@ -454,8 +455,8 @@
+                     spawnTask_ = std::async(std::launch::async, [loadouts, selected = std::move(selected)] {
+                         try {
+                             std::size_t added = 0, skipped = 0;
+-                            // No paint list: spawn each selected product once, unpainted.
+-                            if (!loadouts->SpawnAllLocal(selected, {}, added, skipped))
++                            // A partial selection must not run full-catalogue checks.
++                            if (!backend::SpawnSelectedItems(*loadouts, selected, added, skipped))
+                                 return std::make_pair(false, loadouts->LastError());
+                             return std::make_pair(true, "Added " + std::to_string(added) +
+                                 " items; skipped " + std::to_string(skipped) + " already present.");
+
+--- 6.0/src/ui/pages/LaunchPage.cpp
++++ 67.0/src/ui/pages/LaunchPage.cpp
+@@ -4,6 +4,7 @@
+ #include "backend/LaunchPreparation.h"
+ #include "backend/LaunchSupport.h"
+ #include "backend/CarColors.h"
++#include "backend/NativeUnderglow.h"
+ #include <cmath>
+ #include <cstdio>
+ #include <chrono>
+@@ -231,10 +232,18 @@
+                             gameService->Refresh();
+                             if (gameService->Status().running)
+                                 return std::make_pair(false, std::string("Close Rocket League before launching."));
+-                            // Restore installed redirects without losing the user's
+-                            // saved selections before preparing the base palette.
++                            // Unwind the previous session before building the new
++                            // base. Titles and colors must layer over underglow,
++                            // which validates the original game packages.
+                             if (!swaps->RestoreSessionFiles())
+                                 return std::make_pair(false, swaps->LastError());
++                            const auto previousColors = backend::RestoreCarColors(gameService->Status().installPath, assets);
++                            if (!previousColors.first) return previousColors;
++                            const auto recoveredGlow = backend::RestoreNativeUnderglow(assets);
++                            if (!recoveredGlow.first) return recoveredGlow;
++                            const auto underglow = backend::PrepareNativeUnderglow(
++                                std::filesystem::u8path(gameService->Status().installPath), assets);
++                            if (!underglow.first) return underglow;
+                             const auto colors = backend::PrepareCarColors(gameService->Status().installPath, assets);
+                             if (!colors.first) return colors;
+                             if (!swaps->ApplyEquipped()) return std::make_pair(false,
+@@ -253,6 +262,8 @@
+                                 LogError("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]");
+                             const auto colors = backend::RestoreCarColors(gameService->Status().installPath, assets);
+                             if (!colors.first) LogError("Car Colors", colors.second);
++                            const auto underglow = backend::RestoreNativeUnderglow(assets);
++                            if (!underglow.first) LogError("Underglow", underglow.second);
+                             const auto inventory = backend::RestoreRuntimeSession();
+                             if (!inventory.first) LogError("Spawned items", inventory.second);
+                         });
+
+--- 6.0/src/ui/pages/MiscellaneousPage.cpp
++++ 67.0/src/ui/pages/MiscellaneousPage.cpp
+@@ -1,6 +1,8 @@
+ #include "ui/pages/MiscellaneousPage.h"
+ #include "backend/ArenaColors.h"
+ #include "backend/LobbyBackgrounds.h"
++#include "backend/NativeUnderglow.h"
++#include "ui/pages/ProfilePicturePanel.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -95,19 +97,44 @@
+     PageHeader(TakeTop(area, PageHeaderHeight(app::PageDescription(app::PageId::Miscellaneous), width)),
+                "Miscellaneous", app::PageDescription(app::PageId::Miscellaneous));
+ 
+-    const std::vector<TabItem> tabs = {{"Arena Colors", -1}, {"Camera", -1}, {"Car Colors", -1}, {"Performance", -1}, {"Ping Spoof", -1}, {"Custom Sounds", -1}, {"Quick Chats", -1}, {"Lobby", -1}};
++    const std::vector<TabItem> tabs = {{"Arena Colors", -1}, {"Car Colors", -1}, {"Ping Spoof", -1}, {"Profile Pictures", -1}, {"Performance", -1}, {"Underglow", -1}, {"Lobby", -1}, {"Camera", -1}, {"Custom Sounds", -1}, {"Quick Chat", -1}};
+     Tabs("##miscCategories", TakeTop(area, TabsHeight()), tabs, selectedTab_);
+     SkipTop(area, m.xl);
+     area.Max.y = content.Max.y - m.pagePadY;
+     if (selectedTab_ == 0) DrawArenaThemes(area, context);
+-    else if (selectedTab_ == 1) DrawExtendedCamera(area, context);
+-    else if (selectedTab_ == 2) carColors_.DrawEmbedded(area, context);
+-    else if (selectedTab_ == 3) DrawPerformance(area, context);
+-    else if (selectedTab_ == 4) pingDiagnostics_.Draw(area, context);
+-    else if (selectedTab_ == 5) customSounds_.Draw(area, context);
+-    else if (selectedTab_ == 6) quickChats_.Draw(area, context);
+-    else if (selectedTab_ == 7) DrawLobby(area, context);
+-    else DrawLobby(area, context);
++    else if (selectedTab_ == 1) carColors_.DrawEmbedded(area, context);
++    else if (selectedTab_ == 2) pingDiagnostics_.Draw(area, context);
++    else if (selectedTab_ == 3) DrawProfilePictures(area, context);
++    else if (selectedTab_ == 4) DrawPerformance(area, context);
++    else if (selectedTab_ == 5) DrawUnderglow(area, context);
++    else if (selectedTab_ == 6) DrawLobby(area, context);
++    else if (selectedTab_ == 7) DrawExtendedCamera(area, context);
++    else if (selectedTab_ == 8) customSounds_.Draw(area, context);
++    else if (selectedTab_ == 9) quickChats_.Draw(area, context);
++
++}
++
++void MiscellaneousPage::DrawUnderglow(const ImRect& content, PageContext&) {
++    const auto& m = theme::M();
++    const float scale = theme::Active().scale();
++    ImGui::SetCursorScreenPos(content.Min);
++    if (!BeginScrollArea("##nativeUnderglow", content.GetSize())) { EndScrollArea(); return; }
++    ImRect area = PageColumn(content.GetWidth(), 900.f * scale);
++    auto config = backend::LoadNativeUnderglow();
++    bool enabled = config.enabled;
++    const char* enableHelp = "Adds the Underglow tab to Customize Car on your next launch.";
++    const float innerWidth = area.GetWidth() - m.xl * 2.f;
++    auto control = TakeTop(area, ListRowHeight(enableHelp, innerWidth - ToggleSize().x - m.lg) + m.lg * 2.f);
++    Surface(control);
++    const auto toggle = ListRow(Inset(control, m.xl, m.lg), "Enable underglow",
++                                enableHelp, ToggleSize().x);
++    if (Toggle("##nativeUnderglowEnabled", toggle, enabled)) {
++        std::string error;
++        const bool saved = backend::SaveNativeUnderglow({enabled}, error);
++        PushToast(saved ? ToastTone::Success : ToastTone::Error, "Underglow",
++            saved ? "Saved. Restart through RocketSwap to apply." : error.c_str());
++    }
++    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+ }
+ 
+ void MiscellaneousPage::DrawLobby(const ImRect& content, PageContext& context) {
+@@ -191,80 +218,30 @@
+     ImRect area = PageColumn(content.GetWidth(), 860.f * scale);
+     auto* dl = ImGui::GetWindowDrawList();
+ 
+-    const char* intro = "More room to fine-tune your view.";
+-    SectionHeading(TakeTop(area, SectionHeadingHeight("Extended camera", intro, area.GetWidth())),
+-                   "Extended camera", intro);
+-    SkipTop(area, m.xxl);
+-
+-    const char* enableHelp = "Unlock the camera ranges shown below.";
+-    const float rowHeight = std::max(m.rowHeight,
+-        ListRowHeight(enableHelp, area.GetWidth() - m.xxl * 2.f - ToggleSize().x - m.lg));
+-    auto control = TakeTop(area, rowHeight + m.md * 2.f);
++    const char* help = "Restart through RocketSwap, then adjust your sliders in Rocket League Settings > Camera.";
++    auto control = TakeTop(area, ListRowHeight(help, area.GetWidth() - m.xl * 4.f - ToggleSize().x - m.x3l) + m.lg * 2.f);
+     Surface(control);
+     bool enabled = config.enabled;
+     if (Toggle("##extendedCameraEnabled",
+-               ListRow(Inset(control, m.md), "Enable extended ranges", enableHelp, ToggleSize().x), enabled)) {
++               ListRow(Inset(control, m.xl, m.lg), "Extended camera ranges", help, ToggleSize().x), enabled)) {
+         config.enabled = enabled; svc->SetExtendedCamera(config);
+     }
+-    SkipTop(area, m.xxl);
+-
+-    struct CameraRange { const char* label; const char* value; };
+-    const std::array<CameraRange, 4> view{{
++    SkipTop(area, m.xl);
++    auto rangesBox = TakeTop(area, m.xl * 2.f + type::LineHeight(type::Role::BodyStrong) + m.md + m.controlMd * 7.f);
++    Surface(rangesBox);
++    auto rangesBody = Inset(rangesBox, m.xl);
++    draw::TextIn(dl, type::Role::BodyStrong, TakeTop(rangesBody, type::LineHeight(type::Role::BodyStrong)), c.textPrimary, "Available ranges");
++    SkipTop(rangesBody, m.md);
++    const std::array<std::pair<const char*, const char*>, 7> ranges{{
+         {"Field of view", "60 - 624"}, {"Distance", "100 - 1000"},
+-        {"Height", "40 - 1000"}, {"Angle", "-180 to 360"}
+-    }};
+-    const std::array<CameraRange, 3> movement{{
++        {"Height", "40 - 1000"}, {"Angle", "-180 to 360"},
+         {"Stiffness", "0 - 500"}, {"Swivel speed", "0.1 - 100"},
+         {"Transition speed", "0.1 - 100"}
+     }};
+-    auto rangeGroup = [&](const char* heading, const auto& ranges) {
+-        draw::TextIn(dl, type::Role::BodyStrong,
+-                     TakeTop(area, type::LineHeight(type::Role::BodyStrong)), c.textPrimary, heading);
+-        SkipTop(area, m.lg);
+-        const int count = static_cast<int>(ranges.size());
+-        const int columns = area.GetWidth() >= 660.f * scale ? count :
+-            area.GetWidth() >= 380.f * scale ? 2 : 1;
+-        const float cellWidth = (area.GetWidth() - m.lg * (columns - 1)) / columns;
+-        const float cellHeight = m.xl * 2.f + type::LineHeight(type::Role::Secondary) +
+-                                 m.sm + type::LineHeight(type::Role::Numeric);
+-        const int rows = (count + columns - 1) / columns;
+-        const auto grid = TakeTop(area, rows * cellHeight + (rows - 1) * m.lg);
+-        for (int i = 0; i < count; ++i) {
+-            const ImVec2 origin(grid.Min.x + (cellWidth + m.lg) * (i % columns),
+-                                grid.Min.y + (cellHeight + m.lg) * (i / columns));
+-            const auto card = RectFrom(origin, ImVec2(cellWidth, cellHeight));
+-            Surface(card);
+-            auto text = Inset(card, m.xl);
+-            draw::TextIn(dl, type::Role::Secondary,
+-                         TakeTop(text, type::LineHeight(type::Role::Secondary)), c.textSecondary, ranges[i].label);
+-            SkipTop(text, m.sm);
+-            draw::TextIn(dl, type::Role::Numeric, text, c.textPrimary, ranges[i].value);
+-        }
+-    };
+-    rangeGroup("Position & view", view);
+-    SkipTop(area, m.xxl);
+-    rangeGroup("Camera movement", movement);
+-    SkipTop(area, m.xxl);
+-
+-    const char* apply = "Restart Rocket League through RocketSwap, then open Settings > Camera in the game to adjust your sliders.";
+-    const char* restore = "Turn extended ranges off and restart the game to restore the standard limits.";
+-    const float bodyWidth = area.GetWidth() - m.xxl * 2.f;
+-    const float applyHeight = draw::TextWrappedHeight(type::Role::Body, bodyWidth, apply);
+-    const float restoreHeight = draw::TextWrappedHeight(type::Role::Secondary, bodyWidth, restore);
+-    auto instructions = TakeTop(area, m.xxl * 2.f + type::LineHeight(type::Role::BodyStrong) +
+-                                     m.md + applyHeight + m.lg + restoreHeight);
+-    Surface(instructions, SurfaceLevel::Inset);
+-    auto body = Inset(instructions, m.xxl);
+-    draw::TextIn(dl, type::Role::BodyStrong,
+-                 TakeTop(body, type::LineHeight(type::Role::BodyStrong)), c.textPrimary, "Apply in game");
+-    SkipTop(body, m.md);
+-    draw::TextWrapped(dl, type::Role::Body, TakeTop(body, applyHeight).Min, bodyWidth, c.textSecondary, apply);
+-    SkipTop(body, m.lg);
+-    draw::TextWrapped(dl, type::Role::Secondary, TakeTop(body, restoreHeight).Min, bodyWidth, c.textTertiary, restore);
+-    SkipTop(area, m.lg);
+-    const char* caution = "Start with small changes. Extreme values can make the camera hard to use.";
+-    const float cautionHeight = draw::TextWrappedHeight(type::Role::Secondary, area.GetWidth(), caution);
+-    draw::TextWrapped(dl, type::Role::Secondary, TakeTop(area, cautionHeight).Min, area.GetWidth(), c.textTertiary, caution);
++    for (const auto& range : ranges) {
++        const auto row = TakeTop(rangesBody, m.controlMd);
++        KeyValue(row, range.first, range.second, std::min(220.f * scale, rangesBody.GetWidth() * .55f));
++    }
+     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+ }
+ 
+
+--- 6.0/src/ui/pages/MiscellaneousPage.h
++++ 67.0/src/ui/pages/MiscellaneousPage.h
+@@ -21,6 +21,7 @@
+     void DrawExtendedCamera(const ImRect& content, PageContext& context);
+     void DrawPerformance(const ImRect& content, PageContext& context);
+     void DrawLobby(const ImRect& content, PageContext& context);
++    void DrawUnderglow(const ImRect& content, PageContext& context);
+     void DrawInputOverlay(const ImRect& content, PageContext& context);
+     CarColorsPage carColors_;
+     PingDiagnosticsPage pingDiagnostics_;
+
+--- 6.0/src/ui/pages/OverlaysPage.cpp
++++ 67.0/src/ui/pages/OverlaysPage.cpp
+@@ -1,4 +1,5 @@
+ #include "ui/pages/OverlaysPage.h"
++#include "ui/pages/ProfilePicturePanel.h"
+ 
+ #include <algorithm>
+ #include <cmath>
+@@ -15,6 +16,7 @@
+ 
+ 
+ #include "backend/Types.h"
++#include "backend/NativeAvatar.h"
+ #include "backend/ControllerInput.h"
+ #include "ui/components/Button.h"
+ #include "ui/components/Dropdown.h"
+@@ -44,8 +46,6 @@
+     std::filesystem::path image;
+     float scale = 1.0f;
+     float displayScale = 1.0f;
+-    bool scoreboard = true;
+-    bool goalReplay = true;
+     int keyboardScoreboardVk = VK_TAB;
+     int controllerScoreboardButton = XINPUT_GAMEPAD_BACK;
+ };
+@@ -69,7 +69,10 @@
+ 
+ ProfilePictureConfig LoadProfilePicture() {
+     ProfilePictureConfig config;
+-    std::ifstream in(ProfileFolder() / L"avatar.tsv", std::ios::binary);
++    const auto native = backend::LoadNativeAvatar();
++    config.enabled = native.enabled; config.image = native.image;
++    std::ifstream in(ProfileFolder() / L"interface.tsv", std::ios::binary);
++    if (!in) in.open(ProfileFolder() / L"avatar.tsv", std::ios::binary);
+     std::string line;
+     if (!std::getline(in, line)) return config;
+     std::vector<std::string> fields;
+@@ -81,13 +84,9 @@
+         offset = tab + 1;
+     }
+     if (fields.size() < 3) return config;
+-    config.enabled = fields[0] == "1";
+-    config.image = std::filesystem::u8path(fields[2]);
+     if (fields.size() >= 4) {
+         try { config.scale = std::clamp(std::stof(fields[3]), 0.5f, 1.0f); } catch (...) {}
+     }
+-    if (fields.size() >= 5) config.scoreboard = fields[4] != "0";
+-    if (fields.size() >= 6) config.goalReplay = fields[5] != "0";
+     if (fields.size() >= 7) {
+         try { config.displayScale = std::clamp(std::stof(fields[6]), 0.9f, 1.0f); } catch (...) {}
+     }
+@@ -101,7 +100,6 @@
+         } catch (...) {}
+     }
+     if (fields.size() < 7 && std::abs(config.scale - 0.75f) < 0.001f) config.scale = 1.0f;
+-    if (!std::filesystem::is_regular_file(config.image)) config.enabled = false;
+     return config;
+ }
+ 
+@@ -111,12 +109,10 @@
+     std::error_code ec;
+     std::filesystem::create_directories(folder, ec);
+     if (ec) { error = "Could not create the local profile-picture folder."; return false; }
+-    const auto temporary = folder / L"avatar.tsv.tmp";
+-    const auto saved = folder / L"avatar.tsv";
++    const auto temporary = folder / L"interface.tsv.tmp";
++    const auto saved = folder / L"interface.tsv";
+     std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+-    out << (config.enabled ? 1 : 0) << "\tlocal\t" << Utf8(config.image.wstring()) << '\t'
+-        << config.scale << '\t' << (config.scoreboard ? 1 : 0) << '\t'
+-        << (config.goalReplay ? 1 : 0) << '\t' << config.displayScale << '\t'
++    out << "0\tlocal\t\t" << config.scale << "\t1\t1\t" << config.displayScale << '\t'
+         << config.keyboardScoreboardVk << '\t' << config.controllerScoreboardButton << '\n';
+     out.close();
+     if (!out || !MoveFileExW(temporary.c_str(), saved.c_str(),
+@@ -125,7 +121,7 @@
+         error = "Could not save the local profile-picture settings. Your previous picture was kept.";
+         return false;
+     }
+-    return true;
++    return backend::SaveNativeAvatar({config.enabled, config.image}, error);
+ }
+ 
+ bool ChooseProfilePicture(ProfilePictureConfig& config, std::string& error) {
+@@ -186,9 +182,7 @@
+ 
+ float ProfileCardHeight() {
+     const theme::Metrics& m = theme::M();
+-    return m.lg + std::round(40.0f * theme::Active().scale()) + m.lg +
+-           std::round(132.0f * theme::Active().scale()) + m.xl +
+-           2.0f * m.rowHeight + m.xl;
++    return m.lg * 2.f + 40.f * theme::Active().scale() + m.md + 96.f * theme::Active().scale();
+ }
+ 
+ std::string KeyLabel(int vk) {
+@@ -261,15 +255,15 @@
+                  header.Max.y);
+     draw::TextIn(dl, type::Role::CardTitle,
+                   ImRect(title.Min.x, title.Min.y, title.Max.x, title.GetCenter().y),
+-                  c.textPrimary, "Your avatar", draw::Align::Left);
++                  c.textPrimary, "Profile picture", draw::Align::Left);
+     draw::TextIn(dl, type::Role::Caption,
+                  ImRect(title.Min.x, title.GetCenter().y, title.Max.x, title.Max.y),
+-                  c.textTertiary, "Choose where your local picture appears in Rocket League.",
++                  c.textTertiary, "Restart through RocketSwap to apply.",
+                   draw::Align::Left);
+-    SkipTop(body, m.lg);
+-
+-    const ImRect avatarPanel = TakeTop(body, std::round(132.0f * scale));
+-    const float previewSide = std::round(112.0f * scale);
++    SkipTop(body, m.md);
++
++    const ImRect avatarPanel = TakeTop(body, std::round(96.0f * scale));
++    const float previewSide = std::round(80.0f * scale);
+     const ImRect preview(avatarPanel.Min.x,
+                          avatarPanel.GetCenter().y - previewSide * 0.5f,
+                          avatarPanel.Min.x + previewSide,
+@@ -286,22 +280,16 @@
+ 
+     ImRect panelMain(preview.Max.x + m.xl, preview.Min.y,
+                      avatarPanel.Max.x, preview.Max.y);
+-    draw::TextIn(dl, type::Role::BodyStrong, TakeTop(panelMain, m.controlSm), c.textPrimary,
+-                 config.image.empty() ? "Choose your image" : "Make it yours");
+-    ImRect description = TakeTop(panelMain, type::LineHeight(type::Role::Body) * 2.0f);
+-    draw::TextIn(dl, type::Role::Body, description, c.textSecondary,
+-                 "Visible only to you in RocketSwap. Your account picture stays unchanged.",
+-                 draw::Align::Left);
+-    SkipTop(panelMain, m.sm);
+     ButtonOptions upload; upload.variant = ButtonVariant::Secondary;
+     const char* uploadText = config.image.empty() ? "Choose image" : "Change image";
+     const float uploadW = ButtonWidth(uploadText, upload);
+-    ImRect uploadBox(panelMain.Min.x, panelMain.Max.y - ButtonHeight(upload.size),
+-                     panelMain.Min.x + uploadW, panelMain.Max.y);
++    const float uploadY = panelMain.GetCenter().y - ButtonHeight(upload.size) * .5f;
++    ImRect uploadBox(panelMain.Min.x, uploadY,
++                     panelMain.Min.x + uploadW, uploadY + ButtonHeight(upload.size));
+     if (Button("##uploadProfilePicture", uploadBox, uploadText, upload)) {
+         std::string error;
+         if (ChooseProfilePicture(config, error))
+-            PushToast(ToastTone::Success, "Avatars", "Local avatar saved.");
++            PushToast(ToastTone::Success, "Avatars", "Picture saved. Restart Rocket League through RocketSwap to apply it.");
+         else if (!error.empty()) PushToast(ToastTone::Error, "Avatars", error.c_str());
+     }
+     if (!config.image.empty()) {
+@@ -317,24 +305,11 @@
+             if (SaveProfilePicture(config, error)) {
+                 std::error_code ec;
+                 if (oldImage.parent_path() == ProfileFolder()) std::filesystem::remove(oldImage, ec);
+-                PushToast(ToastTone::Success, "Avatars", "Local avatar removed.");
++                PushToast(ToastTone::Success, "Avatars", "Picture removed. Restart Rocket League to restore the default.");
+             } else PushToast(ToastTone::Error, "Avatars", error.c_str());
+         }
+     }
+-    SkipTop(body, m.md);
+-    dl->AddLine(body.Min, ImVec2(body.Max.x, body.Min.y), c.borderSubtle);
+-    SkipTop(body, m.lg);
+-
+-    bool changed = false;
+-    if (Toggle("##profileScoreboard", ListRow(TakeTop(body, m.rowHeight),
+-               "Show on scoreboard", "Uses your local player slot", 70.0f * scale), config.scoreboard)) changed = true;
+-    if (Toggle("##profileGoals", ListRow(TakeTop(body, m.rowHeight),
+-               "Show after goals", "Visible during the local goal presentation", 70.0f * scale), config.goalReplay)) changed = true;
+-    if (changed) {
+-        std::string error;
+-        if (!SaveProfilePicture(config, error))
+-            PushToast(ToastTone::Error, "Custom profile picture", error.c_str());
+-    }
++
+ }
+ 
+ // Intrinsic overlay footprint at scale 1.0 in reference (1080p) pixels — the
+@@ -565,6 +540,17 @@
+     (void)index;
+ }
+ 
++void DrawProfilePictures(const ImRect& content, PageContext& context) {
++    const auto& m = theme::M();
++    ImGui::SetCursorScreenPos(content.Min);
++    if (!BeginScrollArea("##profilePictureScroll", content.GetSize())) { EndScrollArea(); return; }
++    const auto area = PageColumn(content.GetWidth(), 900.f * theme::Active().scale());
++    const float height = ProfileCardHeight();
++    DrawProfilePictureCard(RectFrom(area.Min, ImVec2(area.GetWidth(), height)), context);
++    ReserveSpace(ImVec2(area.GetWidth(), height + m.xl));
++    EndScrollArea();
++}
++
+ void OverlaysPage::Draw(const ImRect& content, PageContext& context) {
+     const theme::Metrics& m = theme::M();
+ 
+@@ -578,7 +564,7 @@
+     }
+ 
+     const std::vector<TabItem> tabs = {{"Match HUD", -1}, {"Input overlay", -1},
+-                                       {"Profile picture", -1}, {"Interface", -1}};
++                                       {"Interface", -1}};
+     Tabs("##overlayCategories", TakeTop(area, TabsHeight()), tabs, selectedTab_);
+     SkipTop(area, m.xl);
+ 
+@@ -588,8 +574,7 @@
+         return;
+     }
+     ImGui::SetCursorScreenPos(area.Min);
+-    const char* scrollId = selectedTab_ == 2 ? "##profilePictureScroll" :
+-                           selectedTab_ == 3 ? "##interfaceScroll" : "##matchHudScroll";
++    const char* scrollId = selectedTab_ == 2 ? "##interfaceScroll" : "##matchHudScroll";
+     if (!BeginScrollArea(scrollId, area.GetSize())) {
+         EndScrollArea();
+         return;
+@@ -598,13 +583,8 @@
+     const float cardWidth = area.GetWidth() - m.xl;
+ 
+     std::vector<backend::OverlayConfig>& overlays = context.services.overlays->Overlays();
+-    if(selectedTab_==2) {
+-        const float height=ProfileCardHeight();
+-        DrawProfilePictureCard(ImRect(origin.x,origin.y,origin.x+cardWidth,origin.y+height),context);
+-        ReserveSpace(ImVec2(cardWidth,height+m.xl)); EndScrollArea(); return;
+-    }
+     float y = origin.y;
+-    if (selectedTab_ == 3) {
++    if (selectedTab_ == 2) {
+         const float uiScale = theme::Active().scale();
+         const float cardHeight = std::round(350.0f * uiScale);
+         const ImRect settings(origin.x, y, origin.x + cardWidth, y + cardHeight);
+
+--- 6.0/src/ui/pages/PingDiagnosticsPage.cpp
++++ 67.0/src/ui/pages/PingDiagnosticsPage.cpp
+@@ -49,7 +49,7 @@
+         minimumText_ = std::to_string(minimumPing_);
+         maximumText_ = std::to_string(maximumPing_);
+         if (SavePingSettings(saved.value("enabled", false)))
+-            pingStatus_ = pingEnabled_ ? "On. Launch through RocketSwap; applies to a new match." : "Off. Settings saved.";
++            pingStatus_ = pingEnabled_ ? "Saved. Applies on your next launch." : "Off.";
+     } catch (...) { /* Missing or invalid preferences leave the feature off. */ }
+ }
+ bool PingDiagnosticsPage::SavePingSettings(bool enabled) {
+@@ -77,7 +77,7 @@
+             std::ofstream stream(staged, std::ios::binary | std::ios::trunc);
+             stream << "{\"ownerProcessId\":" << GetCurrentProcessId()
+                 << ",\"enabled\":" << (enabled ? "true" : "false")
+-                << ",\"privateTest\":" << (privateTest_ ? "true" : "false")
++                << ",\"privateTest\":false,\"nativeVersion\":1"
+                 << ",\"minimum\":" << minimum << ",\"maximum\":" << maximum
+                 << ",\"preferencesVersion\":1,\"mode\":" << pingMode_
+                 << ",\"fixed\":" << fixedPing_ << ",\"rangeMinimum\":" << savedMinimum
+@@ -95,16 +95,22 @@
+     } catch (...) { return false; }
+ }
+ void PingDiagnosticsPage::PollPingStatus() {
+-    if (!pingEnabled_ || ImGui::GetTime() - lastPingPoll_ < 0.25) return;
++    if (ImGui::GetTime() - lastPingPoll_ < 0.5) return;
+     lastPingPoll_ = ImGui::GetTime();
+     wchar_t local[32768]{};
+     const DWORD count = GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768);
+     if (!count || count >= 32768) return;
+-    const auto path = std::filesystem::path(local) / L"RocketSwapRS/PingControl" /
+-        (L"status-" + std::to_wstring(GetCurrentProcessId()) + L".txt");
+-    std::ifstream stream(path, std::ios::binary);
+-    std::string message((std::istreambuf_iterator<char>(stream)), {});
+-    if (!message.empty()) pingStatus_ = message;
++    const auto path = std::filesystem::path(local) / L"RocketSwapRS/NativePing/session.json";
++    try {
++        std::ifstream stream(path); nlohmann::json session; stream >> session;
++        const int minimum = pingMode_ == 0 ? fixedPing_ : minimumPing_;
++        const int maximum = pingMode_ == 0 ? fixedPing_ : maximumPing_;
++        const auto& applied = session.at("settings");
++        pingStatus_ = pingEnabled_ && applied.at("minimum") == minimum && applied.at("maximum") == maximum
++            ? "Active for this launch." : "Saved. Restart Rocket League to apply.";
++    } catch (...) {
++        pingStatus_ = pingEnabled_ ? "Saved. Applies on your next launch." : "Off.";
++    }
+ }
+ void PingDiagnosticsPage::Draw(const ImRect& content, PageContext& context) {
+ 
+@@ -123,9 +129,9 @@
+                  "Ping Spoof", draw::Align::Left);
+     SkipTop(settings, m.xs);
+     draw::TextWrapped(dl, type::Role::Secondary, settings.Min, settings.GetWidth(), c.textSecondary,
+-                      "Changes the ping displayed to other players while keeping your local ping display. Connection stability can still be affected.");
++                      "Changes the ping reported to other players. Your local ping stays unchanged. Restart through RocketSwap after changes.");
+     SkipTop(settings, draw::TextWrappedHeight(type::Role::Secondary, settings.GetWidth(),
+-            "Changes the ping displayed to other players while keeping your local ping display. Connection stability can still be affected.") + m.lg);
++            "Changes the ping reported to other players. Your local ping stays unchanged. Restart through RocketSwap after changes.") + m.lg);
+ 
+     ImRect toggleRow = TakeTop(settings, ButtonHeight(ButtonSize::Medium));
+     draw::TextIn(dl, type::Role::Label, toggleRow, c.textPrimary,
+@@ -176,12 +182,7 @@
+         if (!valid && !(toggled && !desiredEnabled)) pingStatus_ = "Invalid value. Last saved settings remain active; enter 0-999 ms.";
+ 
+         else if (SavePingSettings(desiredEnabled)) {
+-            if (!desiredEnabled) pingStatus_ = "Off. Settings saved; original reports resume.";
+-            else if (!toggled || context.services.titles->StartPreparedProxy())
+-                pingStatus_ = "On. Saved automatically; a new connection requires a new match.";
+-            else {
+-                pingStatus_ = "On preference saved. Connection setup failed; restart Rocket League through RocketSwap to apply.";
+-            }
++            pingStatus_ = "Saved. Restart Rocket League to apply.";
+         }
+         else pingStatus_ = "Could not save the settings. The previous applied state remains in effect.";
+     }
+
+--- 6.0/src/ui/pages/PingDiagnosticsPage.h
++++ 67.0/src/ui/pages/PingDiagnosticsPage.h
+@@ -19,7 +19,6 @@
+     int minimumPing_ = 900;
+     int maximumPing_ = 999;
+     std::string pingStatus_ = "Off. No ping changes are being sent.";
+-    bool privateTest_ = true;
+     bool pingEnabled_ = false;
+     double lastPingPoll_ = 0;
+ };
+
+--- 6.0/src/ui/pages/SettingsPage.cpp
++++ 67.0/src/ui/pages/SettingsPage.cpp
+@@ -255,6 +255,19 @@
+                            buttonWidth),
+                    "Change folder", pick))
+             context.state->settings.folderSetupOpen = true;
++        SkipTop(area, m.x4l);
++    }
++    {
++        SectionHeading(TakeTop(area, SectionHeadingHeight("Certificate", nullptr, width) + m.lg),
++                       "Certificate", nullptr);
++        const char* description = "Off: approve once and keep it installed. On: remove it when the game closes; Windows asks again next launch.";
++        const float textWidth = width - std::round(240.0f * scale);
++        const float height = ListRowHeight(description, textWidth);
++        ImRect cursor = BeginSettingsPanel(area, height);
++        const ImRect row = TakeTop(cursor, height);
++        Toggle("##automaticCertificateRemoval",
++               ListRow(row, "Automatic certificate removal", description, ToggleSize().x),
++               p.automaticCertificateRemoval);
+         SkipTop(area, m.x4l);
+     }
+     {
+
+--- 6.0/tools/NameSpoofBridge/NameSpoofingProxy.cs
++++ 67.0/tools/NameSpoofBridge/NameSpoofingProxy.cs
+@@ -38,12 +38,8 @@
+ 
+         static NameSpoofingProxy()
+         {
+-            // NOTE: FiddlerCore's default cert provider shells out to
+-            // makecert.exe (extra console windows), but its certificates are the
+-            // ones Rocket League's Windows/Schannel TLS stack accepts. The
+-            // managed BouncyCastle provider (BCCertMaker) avoids the popups but
+-            // produced certs RL rejected, so the game wouldn't load. Keep the
+-            // default provider; the popup is cosmetic, a working launch is not.
++            // Keep the shipped provider. Its root/key must be persisted explicitly;
++            // FiddlerCore's in-memory preferences do not survive helper restarts.
+             FiddlerApplication.BeforeRequest += HandleBeforeRequest;
+             FiddlerApplication.BeforeResponse += HandleBeforeResponse;
+             FiddlerApplication.ResetSessionCounter();
+@@ -204,10 +200,9 @@
+                     throw new InvalidOperationException("Rocket Swap's Name Spoofing proxy is already running.");
+ 
+                 Directory.CreateDirectory(DataDirectory);
+-                if (!string.IsNullOrEmpty(accountId) && !string.IsNullOrEmpty(requestedSpoofName))
+-                    WriteResponseFile(accountId, requestedSpoofName);
+-                else
+-                    TryDeleteResponseFile();
++                // Remove response files left by older builds. Replacing an entire
++                // account response loses other players and authentic account flags.
++                TryDeleteResponseFile();
+                 Volatile.Write(ref epicAccountId, accountId);
+                 Volatile.Write(ref spoofName, requestedSpoofName);
+                 Volatile.Write(ref fakeFriends, requestedFakeFriends.ToArray());
+@@ -330,6 +325,7 @@
+ 
+             try
+             {
++                CertificateIdentityStore.Load(Path.Combine(DataDirectory, "root-identity.dpapi"), OwnedCertificateMarkerFile);
+                 if (CertMaker.HasRootCertificate())
+                 {
+                     if (!TryMarkerMatchesCurrentRoot(
+@@ -358,7 +354,12 @@
+                     MarkCurrentRootCertificate(OwnedCertificateMarkerFile);
+                 }
+ 
+-                if (!CertMaker.IsRootCertificateTrusted())
++                // Save before showing Windows approval, including the signing key.
++                // Only this Windows user can decrypt it on the next launch.
++                CertificateIdentityStore.Save(Path.Combine(DataDirectory, "root-identity.dpapi"));
++                using var currentRoot = CertMaker.GetRootCertificate();
++                if (currentRoot == null) throw new InvalidOperationException("The saved HTTPS certificate is unavailable.");
++                if (!CertificateTrust.IsTrusted(currentRoot.Thumbprint))
+                 {
+                     shouldRestoreAddedTrust = !createdByRocketSwap;
+ 
+@@ -367,6 +368,8 @@
+                         throw new InvalidOperationException(
+                             "The HTTPS interception certificate was not trusted. The proxy was not started.");
+                     }
++                    if (!CertificateTrust.IsTrusted(currentRoot.Thumbprint))
++                        throw new InvalidOperationException("Windows did not trust RocketSwap's saved HTTPS certificate. The proxy was not started.");
+ 
+                     if (shouldRestoreAddedTrust)
+                         MarkCurrentRootCertificate(TrustCertificateMarkerFile);
+@@ -408,6 +411,7 @@
+ 
+             try
+             {
++                CertificateIdentityStore.Load(Path.Combine(DataDirectory, "root-identity.dpapi"), OwnedCertificateMarkerFile);
+                 if (!CertMaker.HasRootCertificate())
+                 {
+                     TryDeleteCertificateMarkers();
+@@ -430,10 +434,11 @@
+ 
+             if (ownsCertificate)
+             {
+-                // Keep RocketSwap's generated root available for the next
+-                // launch, but remove it from the trusted-root store. This is
+-                // the security boundary that matters and it avoids Fiddler's
+-                // modal DELETE confirmation, which can freeze the launcher.
++                // Only a proven RocketSwap-owned root may retain trust. Proxy
++                // shutdown/restoration still happens independently of this policy.
++                if (!CertificateCleanupPolicy.ShouldRemoveOwnedRoot())
++                    return true;
++                // Retain the reusable certificate, removing its trust silently.
+                 if (!UntrustCurrentRootCertificate(out error))
+                     return false;
+                 return true;
+@@ -545,7 +550,7 @@
+                 return false;
+             }
+ 
+-            if (!CertMaker.IsRootCertificateTrusted())
++            if (!CertificateTrust.IsTrusted(normalizedThumbprint))
+                 return true;
+ 
+             string certUtilPath = Path.Combine(
+@@ -562,7 +567,7 @@
+                 normalizedThumbprint,
+                 currentUser: true,
+                 out string userAttemptError);
+-            if (!CertMaker.IsRootCertificateTrusted())
++            if (!CertificateTrust.IsTrusted(normalizedThumbprint))
+                 return true;
+ 
+             int machineExitCode = RunCertUtilDelete(
+@@ -570,7 +575,7 @@
+                 normalizedThumbprint,
+                 currentUser: false,
+                 out string machineAttemptError);
+-            if (!CertMaker.IsRootCertificateTrusted())
++            if (!CertificateTrust.IsTrusted(normalizedThumbprint))
+                 return true;
+ 
+             error =
+@@ -644,12 +649,15 @@
+             try
+             {
+                 string host = session.hostname ?? string.Empty;
++                bool launcherClient = IsEpicGamesLauncherClient(session);
++                if (NameSpoofingRules.IsAllowedDecryptHost(host))
++                    NameProxyStatus.Transport(session.HTTPMethodIs("CONNECT"),launcherClient);
+ 
+                 // Ported from the original C# client: Epic Launcher has its own
+                 // TLS trust store and must never be decrypted with RocketSwap's
+                 // temporary root. Keep launcher traffic in a byte-for-byte
+                 // tunnel; only RocketLeague.exe can reach the account rewrite.
+-                if (IsEpicGamesLauncherClient(session))
++                if (launcherClient)
+                 {
+                     session.bypassGateway = true;
+                     if (session.HTTPMethodIs("CONNECT"))
+@@ -675,11 +683,7 @@
+                 if (nameTarget || fakeFriendsTarget)
+                 {
+                     session.bBufferResponse = true;
+-
+-                    if (nameTarget && !fakeFriendsTarget && File.Exists(ResponseFile))
+-                        session.oFlags["x-replywithfile"] = ResponseFile;
+-                    else if (nameTarget && !fakeFriendsTarget)
+-                        DiagnosticLog("The local response file was missing; the original response will be used.");
++                    if (nameTarget) NameProxyStatus.Request(session.fullUrl);
+ 
+                     return;
+                 }
+@@ -740,12 +744,19 @@
+                     return;
+                 }
+ 
++                // Errors and authentication responses must pass through unchanged.
++                if (session.responseCode < 200 || session.responseCode >= 300) {
++                    if (nameTarget) NameProxyStatus.Response(session.responseCode, false);
++                    return;
++                }
++
+                 string contentType = session.oResponse == null
+                     ? string.Empty
+                     : session.oResponse["Content-Type"] ?? string.Empty;
+                 if (contentType.Length != 0
+                     && contentType.IndexOf("json", StringComparison.OrdinalIgnoreCase) < 0)
+                 {
++                    if (nameTarget) NameProxyStatus.Response(session.responseCode, false);
+                     return;
+                 }
+ 
+@@ -763,6 +774,7 @@
+                     changed = true;
+                     DiagnosticLog("[RESP] Rewrote the selected account display name.");
+                 }
++                if (nameTarget) NameProxyStatus.Response(session.responseCode, changed);
+                 if (fakeFriendsTarget && FakeFriendsRules.TryRewrite(
+                     session.fullUrl, body, activeFakeFriends, out string fakeFriendsBody))
+                 {
+@@ -778,21 +790,6 @@
+             }
+         }
+ 
+-        private static void WriteResponseFile(string accountId, string requestedSpoofName)
+-        {
+-            var response = new JArray(
+-                new JObject
+-                {
+-                    ["accountId"] = accountId,
+-                    ["displayName"] = requestedSpoofName,
+-                    ["preferredLanguage"] = "en",
+-                    ["linkedAccounts"] = new JArray(),
+-                    ["cabinedMode"] = false
+-                });
+-
+-            File.WriteAllText(ResponseFile, response.ToString(Formatting.Indented));
+-        }
+-
+         private static void TryShutdownAfterFailedStart()
+         {
+             try
+
+--- 6.0/tools/NameSpoofBridge/NameSpoofingRules.cs
++++ 67.0/tools/NameSpoofBridge/NameSpoofingRules.cs
+@@ -10,6 +10,7 @@
+     internal static class NameSpoofingRules
+     {
+         internal const string AccountsPath = "/epic/id/v2/sdk/accounts";
++        internal const string GameAccountsPath = "/epic/id/v1/accounts";
+ 
+         private static readonly string[] EpicDomains =
+         {
+@@ -50,7 +51,8 @@
+             if (string.IsNullOrWhiteSpace(accountId)
+                 || !Uri.TryCreate(fullUrl, UriKind.Absolute, out Uri uri)
+                 || !IsEpicHost(uri.Host)
+-                || !uri.AbsolutePath.Equals(AccountsPath, StringComparison.OrdinalIgnoreCase))
++                || !(uri.AbsolutePath.Equals(AccountsPath, StringComparison.OrdinalIgnoreCase)
++                     || uri.AbsolutePath.Equals(GameAccountsPath, StringComparison.OrdinalIgnoreCase)))
+             {
+                 return false;
+             }
+@@ -60,8 +62,9 @@
+                 .Select(pair => pair.Value)
+                 .ToList();
+ 
+-            return accountIds.Count > 0
+-                && accountIds.All(value =>
++            // Both clients can batch several players into one lookup. The
++            // response rewriter selects the exact account, preserving everyone else.
++            return accountIds.Any(value =>
+                     value.Equals(accountId, StringComparison.OrdinalIgnoreCase));
+         }
+ 
+
+--- 6.0/tools/NameSpoofBridge/Program.cs
++++ 67.0/tools/NameSpoofBridge/Program.cs
+@@ -52,6 +52,13 @@
+     key.SetValue("ProxyServer", "127.0.0.1:8866", RegistryValueKind.String);
+     key.SetValue("ProxyEnable", 1, RegistryValueKind.DWord);
+     NotifyWindowsProxyChanged();
++}
++
++bool RocketSwapProxyIsActive() {
++    using var key = Registry.CurrentUser.OpenSubKey(
++        @"Software\Microsoft\Windows\CurrentVersion\Internet Settings");
++    return Convert.ToInt32(key?.GetValue("ProxyEnable", 0)) != 0
++        && IsRocketSwapProxy(Convert.ToString(key?.GetValue("ProxyServer", "")) ?? "");
+ }
+ 
+ void TryDeleteReadyMarker()
+@@ -148,6 +155,11 @@
+         // process handle signals. A short grace period also avoids competing
+         // with that ordinary cleanup on slower disks.
+         Thread.Sleep(750);
++        using var recoveryLease = ProxySessionLease.TryAcquire();
++        if (recoveryLease == null) {
++            Log("Proxy watchdog left the active replacement session unchanged.");
++            return 0;
++        }
+         TryRestoreProxy();
+         TryDeleteReadyMarker();
+         Log("Proxy watchdog verified Windows networking after helper exit.");
+@@ -185,6 +197,15 @@
+     return WatchAndRecover(watchedProcessId);
+ 
+ if (args.Length == 1 && args[0].Equals("cleanup", StringComparison.OrdinalIgnoreCase)) {
++    using var stop = new EventWaitHandle(false, EventResetMode.ManualReset, ProxySessionLease.StopName);
++    using var cleanupLease = ProxySessionLease.TryAcquire();
++    if (cleanupLease == null) {
++        // Request normal shutdown instead of restoring Windows settings out
++        // from under a still-running helper. Its finally owns restoration.
++        stop.Set();
++        using var stoppedLease = ProxySessionLease.TryAcquire(timeoutMs: 15000);
++        return stoppedLease == null ? 1 : 0;
++    }
+     try { NameSpoofingProxy.StopSilently(); }
+     finally { TryRestoreProxy(); TryDeleteReadyMarker(); }
+     return 0;
+@@ -246,14 +267,17 @@
+ 
+ // A second launch used to overwrite the original Windows proxy snapshot with
+ // RocketSwap's own proxy values.  That made cleanup restore the broken state.
+-using var instanceMutex = new Mutex(true, @"Local\RocketSwapRS.NameSpoofBridge", out var ownsInstance);
+-if (!ownsInstance) {
++using var instanceLease = ProxySessionLease.TryAcquire();
++if (instanceLease == null) {
+     Log("A name-spoof proxy is already active; duplicate launch ignored.");
+     return 0;
+ }
++using var stopRequested = new EventWaitHandle(false, EventResetMode.ManualReset, ProxySessionLease.StopName);
++stopRequested.Reset();
+ 
+ bool proxyStarted = false;
+ try {
++    NameProxyStatus.Begin(data);
+     Log("Name helper v2 starting; interactive certificate deletion is disabled.");
+     // Preserve the first snapshot for the entire proxy session.
+     if (!File.Exists(snapshotPath))
+@@ -268,6 +292,7 @@
+     if (!NameSpoofingProxy.StartArmedForLauncher()) throw new InvalidOperationException("No local display rules were armed.");
+     proxyStarted = true;
+     SetRocketSwapProxy();
++    NameProxyStatus.Routing(RocketSwapProxyIsActive());
+     File.WriteAllText(readyPath, DateTime.UtcNow.ToString("O"));
+     Log("Scoped Epic account proxy started.");
+     // Launch is transactional in RocketSwap. A launcher that has not produced
+@@ -275,6 +300,7 @@
+     // restored promptly instead of disrupting the user's internet for minutes.
+     var deadline = DateTime.UtcNow.AddSeconds(90);
+     while (Process.GetProcessesByName("RocketLeague").Length == 0 && DateTime.UtcNow < deadline) {
++        if (stopRequested.WaitOne(0)) return 0;
+         if (!IsRocketSwapRunning()) throw new InvalidOperationException("RocketSwap closed before launch completed.");
+         Thread.Sleep(500);
+     }
+@@ -287,6 +313,8 @@
+     // Require a sustained absence before restoring the launch-scoped state.
+     DateTime? missingSince = null;
+     while (true) {
++        if (stopRequested.WaitOne(0)) return 0;
++        NameProxyStatus.Routing(RocketSwapProxyIsActive());
+         if (Process.GetProcessesByName("RocketLeague").Length > 0) missingSince = null;
+         else {
+             missingSince ??= DateTime.UtcNow;
+@@ -301,7 +329,7 @@
+     // system proxy or trusted interception root behind after a failed launch
+     // blocks later launches and is less safe than restoring immediately.
+     try { if (proxyStarted) NameSpoofingProxy.DisarmSilently(); }
+-    finally { TryRestoreProxy(); TryDeleteReadyMarker(); }
++    finally { TryRestoreProxy(); TryDeleteReadyMarker(); NameProxyStatus.End(); }
+ }
+ 
+ internal static class ProxyWinInet
+
+--- 6.0/tools/SaveDataBridge/car_preset.py
++++ 67.0/tools/SaveDataBridge/car_preset.py
+@@ -147,7 +147,6 @@
+         paint = obj['TeamPaint']; items = []
+         for slot in SLOTS:
+             product = obj['Products'][slot]
+-            if slot in (7, 12): product = paint.get('TeamFinishID' if slot == 7 else 'CustomFinishID', product)
+             ident = s.numeric_instance_id(obj['OnlineProducts128'][slot])
+             inventory = next((o for o in parsed['objects'] if o.get('__type') == 'TAGame.OnlineProduct_TA' and s.numeric_instance_id(o.get('InstanceID')) == ident), None)
+             items.append([slot, product, s.product_paint_id(parsed, inventory) if inventory else 0])
+
+--- 6.0/tools/SaveDataBridge/session_recovery.py
++++ 67.0/tools/SaveDataBridge/session_recovery.py
+@@ -152,6 +152,9 @@
+                 stages.append([source, stage, before, 0, source_stat])
+                 stages[-1][3] = s.build_registered(source, records, stage)
+                 import car_preset
++                import preset_recovery
++                replayed = preset_recovery.replay(root, stage, source, records)
++                if replayed and not stages[-1][3]: stages[-1][3] = 1
+                 if car_preset.prepare_active(stage, source): stages[-1][3] += 1
+             def merge(owned):
+                 known = {uuid.UUID(str(item['InstanceID'])).hex for item in owned}
+@@ -222,6 +225,8 @@
+                 count = s.remove_instances(source, ids, stage)
+                 scrub_references(stage, wanted)
+                 if digest(stage) == before: continue
++                import preset_recovery
++                preset_recovery.remember(root, source, parsed, s.parse_savedata(stage), wanted)
+                 backup = source.parent / 'RocketSwap Backups' / (source.stem + '-session-' + uuid.uuid4().hex + '.save')
+                 backup.parent.mkdir(exist_ok=True); shutil.copy2(source, backup)
+                 require_closed()
+
+--- 6.0/tools/SaveDataBridge/test_car_preset.py
++++ 67.0/tools/SaveDataBridge/test_car_preset.py
+@@ -107,6 +107,19 @@
+         for index in target['Loadouts']:
+             self.assertEqual(checked['objects'][index]['TeamPaint']['TeamFinishID'],273)
+             self.assertEqual(checked['objects'][index]['TeamPaint']['CustomFinishID'],266)
++    def test_export_reads_equipped_finish_products_despite_stale_legacy_paint(self):
++        parsed=s.parse_savedata(self.save);_,equipped=p.equipped_set(parsed)
++        for index in equipped['Loadouts']:
++            loadout=parsed['objects'][index]
++            loadout['Products'][7]=1702;loadout['Products'][12]=266
++            loadout['TeamPaint']['TeamFinishID']=270;loadout['TeamPaint']['CustomFinishID']=270
++        before=self.save.read_bytes()
++        with patch.object(p,'read_stable_save',return_value=parsed):
++            preset=p.capture(self.request,self.save)['preset']
++        for team in preset['teams']:
++            items={entry[0]:entry[1] for entry in team['items']}
++            self.assertEqual(items[7],1702);self.assertEqual(items[12],266)
++        self.assertEqual(before,self.save.read_bytes())
+     @unittest.skipUnless(os.environ.get('ROCKETSWAP_TEST_HELPER'),'Frozen helper not requested')
+     def test_shipped_helper_exports_while_game_is_open(self):
+         helper=Path(os.environ['ROCKETSWAP_TEST_HELPER']).resolve();request=self.root/'export-request.json';request.write_text(json.dumps(self.request))
+
+--- 6.0/tools/SaveDataBridge/test_session_recovery.py
++++ 67.0/tools/SaveDataBridge/test_session_recovery.py
+@@ -21,7 +21,7 @@
+     return value
+ 
+ 
+-def fixture(path, fake, real, preferences=None):
++def fixture(path, fake, real, preferences=None, extra_loadouts=None):
+     data = bytearray(s.simple_blob({'OnlineProducts': [0, 1], 'Credits': 12345, **(preferences or {})}))
+     objects = [
+         ('TAGame.OnlineProduct_TA', {'ProductID': 63, 'InstanceID': instance(real, True)}),
+@@ -30,6 +30,7 @@
+                                   'NewProductIDs128': [instance(fake)], 'LastUnlockDisplayId128': instance(fake, True)}),
+         ('TAGame.Loadout_TA', {'Products': [4284, 63], 'OnlineProducts128': [instance(fake), instance(real)]}),
+     ]
++    objects.extend(('TAGame.Loadout_TA', obj) for obj in (extra_loadouts or []))
+     table = []
+     for index, (kind, properties) in enumerate(objects):
+         table.append((kind, len(data) + 4, index)); data += s.simple_blob(properties)
+@@ -40,6 +41,49 @@
+ 
+ 
+ class SessionRecoveryTests(unittest.TestCase):
++    def test_new_car_designs_survive_cleanup_and_relaunch(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root=Path(directory); state=root/'RocketSwapRS';state.mkdir()
++            save=root/'profile.save';fake,real=123456,987654
++            new_design={'PresetName':'New blue design','Products':[4284,63],
++                        'OnlineProducts128':[instance(fake),instance(real)]}
++            fixture(save,fake,real,{'PresetCount':2,'GameVolume':77},[new_design])
++            (state/'spawned-local-products.json').write_text(json.dumps([s.local_product_document(4284,0,fake,1234)]))
++            original=s.parse_savedata(save)
++            os.utime(save,ns=(200_000_000_000,200_000_000_000))
++            with patch.dict(os.environ,{'LOCALAPPDATA':directory}), patch.object(recovery,'game_running',return_value=False):
++                for _ in range(3):
++                    recovery.restore_session(save)
++                    clean=s.parse_savedata(save)
++                    self.assertEqual(clean['objects'][4]['PresetName'],'New blue design')
++                    self.assertNotEqual(s.numeric_instance_id(clean['objects'][4]['OnlineProducts128'][0]),fake)
++                    recovery.prepare_session(save)
++                    relaunched=s.parse_savedata(save)
++                    self.assertEqual(relaunched['properties'],original['properties'])
++                    for index in (3,4):self.assertEqual(relaunched['objects'][index],original['objects'][index])
++                    self.assertEqual(save.stat().st_mtime_ns,200_000_000_000)
++
++    def test_normal_play_edits_and_removed_items_are_not_overwritten(self):
++        with tempfile.TemporaryDirectory() as directory:
++            root=Path(directory);state=root/'RocketSwapRS';state.mkdir();save=root/'profile.save'
++            fake,real=123456,987654
++            records=[s.local_product_document(4284,0,fake,1234)]
++            registry=state/'spawned-local-products.json';registry.write_text(json.dumps(records))
++            fixture(save,fake,real)
++            with patch.dict(os.environ,{'LOCALAPPDATA':directory}), patch.object(recovery,'game_running',return_value=False):
++                recovery.restore_session(save)
++                registry.write_text('[]')
++                # A removed RocketSwap selection must not be resurrected.
++                recovery.prepare_session(save)
++                self.assertNotEqual(s.numeric_instance_id(s.parse_savedata(save)['objects'][3]['OnlineProducts128'][0]),fake)
++                registry.write_text(json.dumps(records))
++                # A design edited during normal play wins over the saved replay.
++                fixture(save,real,real,extra_loadouts=[{'PresetName':'User normal-play edit','Products':[63],
++                       'OnlineProducts128':[instance(real)]}])
++                edited=s.parse_savedata(save)['objects'][3:]
++                recovery.prepare_session(save)
++                self.assertEqual(s.parse_savedata(save)['objects'][3:5],edited)
++
+     def test_new_registered_title_stays_unseen_until_game_reveals_it(self):
+         with tempfile.TemporaryDirectory() as directory:
+             root = Path(directory); data = root / 'RocketSwapRS'; data.mkdir()
+
+--- 6.0/tools/SwapperBridge/TitleNameUpdate.cs
++++ 67.0/tools/SwapperBridge/TitleNameUpdate.cs
+@@ -8,7 +8,7 @@
+ internal static partial class EncryptedPackageLayout
+ {
+     internal static byte[] RestoreTitleNameUpdate(byte[] bytes, IReadOnlyList<byte[]> keys) =>
+-        ApplyScoreboardTitle(RestoreNativeTitleUpdates(bytes, keys), keys);
++        ApplyPaintFinishRespawn(ApplyScoreboardTitle(RestoreNativeTitleUpdates(bytes, keys), keys), keys);
+ 
+     // Retire both earlier PRI patches. UI refreshes can independently consume
+     // replicated titles, so restoration belongs in the scoreboard data setter.
+
+--- 6.0/tools/TitleProxyHost/LiveProductDelivery.cs
++++ 67.0/tools/TitleProxyHost/LiveProductDelivery.cs
+@@ -49,7 +49,7 @@
+         try {
+         for (int attempt = 0; attempt < 3; attempt++) {
+             LiveSession session = null;
+-            string id = Interlocked.Increment(ref liveServiceId).ToString(System.Globalization.CultureInfo.InvariantCulture);
++            string id = "RSLocal_" + Interlocked.Increment(ref liveServiceId).ToString(System.Globalization.CultureInfo.InvariantCulture);
+             try {
+                 session = await WaitForLiveSessionAsync().ConfigureAwait(false);
+                 var pending = batch.Where(p => !session.Delivered.Contains(p.Value<string>("InstanceID"))).ToArray();
+
+--- 6.0/tools/TitleProxyHost/ProductDeliveryRelay.cs
++++ 67.0/tools/TitleProxyHost/ProductDeliveryRelay.cs
+@@ -25,7 +25,6 @@
+         private const string ResponseSigningKey = "3b932153785842ac927744b292e40e52";
+         private const string UpstreamHttp = "https://api.rlpp.psynet.gg";
+         private const string UpstreamWebSocket = "wss://ws.rlpp.psynet.gg/ws/gc2";
+-        private const string LocalWebSocket = "ws://127.0.0.1:8025/ws/gc2";
+         private readonly string pendingPath;
+         private readonly string registryPath;
+         private readonly Action<string, bool> log;
+@@ -34,7 +33,6 @@
+         private readonly HttpClient upstream;
+         private readonly CancellationTokenSource cancellation = new CancellationTokenSource();
+         private Task acceptLoop;
+-        private readonly ExperimentalPingRelay pingRelay = new();
+ 
+         internal ProductDeliveryRelay(string pendingPath, string registryPath, Action<string, bool> log)
+         {
+@@ -104,6 +102,9 @@
+             }
+ 
+             string service = context.Request.Headers["PsyService"] ?? ServiceFromPath(context.Request.Url?.AbsolutePath);
++            if(service.StartsWith("RocketSwap/",StringComparison.OrdinalIgnoreCase)) {
++                await HandleInventoryHttpAsync(context,service,requestBody,token).ConfigureAwait(false);return;
++            }
+             // HTTP v2 can omit PsyRequestID. Keep local correlation without
+             // adding a new request ID to the game's upstream protocol.
+             string requestId = context.Request.Headers["PsyRequestID"] ?? "";
+@@ -125,13 +126,11 @@
+             string psyTime = Header(response, "PsyTime");
+             string psySig = Header(response, "PsySig");
+             PingConnectionObserver.Observe(responseBody);
+-            byte[] pingBody = pingRelay.RewriteReservation(responseBody);
+-            if (!ReferenceEquals(pingBody, responseBody)) { responseBody = pingBody; psySig = Sign(psyTime, responseBody); }
+ 
+             if (service.Contains("Auth/AuthPlayer", StringComparison.OrdinalIgnoreCase))
+             {
+-                responseBody = RewriteWebSocketUrl(responseBody);
+-                psySig = Sign(psyTime, responseBody);
++                byte[] rewritten = RewriteWebSocketUrl(responseBody);
++                if (!ReferenceEquals(rewritten, responseBody)) { responseBody = rewritten; psySig = Sign(psyTime, responseBody); }
+             }
+             if (injector.TryMutate(service, requestId, psyTime, responseBody, out byte[] mutated, out string signature))
+             {
+@@ -155,10 +154,16 @@
+         {
+             HttpListenerWebSocketContext accepted = await context.AcceptWebSocketAsync(null).ConfigureAwait(false);
+             using WebSocket client = accepted.WebSocket;
++            await RunWebSocketSessionAsync(client, context.Request.Headers.AllKeys
++                .Where(name => name != null).Select(name => new KeyValuePair<string,string>(name, context.Request.Headers[name] ?? "")), token).ConfigureAwait(false);
++        }
++
++        private async Task RunWebSocketSessionAsync(WebSocket client, IEnumerable<KeyValuePair<string,string>> headers, CancellationToken token)
++        {
+             using var server = new ClientWebSocket();
+             foreach (string name in new[] { "PsyBuildID", "User-Agent", "PsyEnvironment", "PsyToken", "PsySessionID", "FeatureSet" })
+             {
+-                string value = context.Request.Headers[name];
++                string value = headers.FirstOrDefault(h => h.Key.Equals(name, StringComparison.OrdinalIgnoreCase)).Value;
+                 if (!string.IsNullOrWhiteSpace(value))
+                     try { server.Options.SetRequestHeader(name, value); } catch { }
+             }
+@@ -195,7 +200,6 @@
+ 
+                 byte[] payload = message.ToArray();
+                 if (!clientToServer) PingConnectionObserver.Observe(payload);
+-                if (!clientToServer) payload = RewritePingEnvelope(payload);
+                 if (clientToServer && ConsumeLiveReply(source, payload, session)) continue;
+                 if (clientToServer) injector.ObserveEnvelope(payload);
+                 else if (injector.TryMutateEnvelope(payload, out byte[] mutated)) payload = mutated;
+@@ -211,13 +215,11 @@
+ 
+         private static byte[] RewriteWebSocketUrl(byte[] body)
+         {
+-            try
+-            {
+-                JObject root = JObject.Parse(Encoding.UTF8.GetString(body));
+-                if (root["Result"] is JObject result) result["PerConURLv2"] = LocalWebSocket;
+-                return Encoding.UTF8.GetBytes(root.ToString(Formatting.None));
+-            }
+-            catch { return body; }
++            // Build 10897 requires the official authenticated persistent endpoint.
++            // Preserve the official
++            // authenticated WebSocket destination and its exact response bytes.
++            // HTTP catalog/account customization remains independent of this connection.
++            return body;
+         }
+ 
+         private static void CopyRequestHeaders(NameValueCollection headers, HttpRequestMessage request)
+@@ -264,26 +266,12 @@
+             return Convert.ToBase64String(hmac.ComputeHash(data));
+         }
+ 
+-        private byte[] RewritePingEnvelope(byte[] raw)
+-        {
+-            string text = Encoding.UTF8.GetString(raw);
+-            if (text.TrimStart().StartsWith("{") || text.TrimStart().StartsWith("[")) return pingRelay.RewriteReservation(raw);
+-            int split = text.IndexOf("\r\n\r\n", StringComparison.Ordinal), separator = 4;
+-            if (split < 0) { split = text.IndexOf("\n\n", StringComparison.Ordinal); separator = 2; }
+-            if (split < 0) return raw;
+-            byte[] body = Encoding.UTF8.GetBytes(text[(split + separator)..]);
+-            byte[] rewritten = pingRelay.RewriteReservation(body);
+-            if (ReferenceEquals(body, rewritten)) return raw;
+-            var headers = text[..split].Replace("\r\n", "\n").Split('\n').ToList();
+-            string time = headers.FirstOrDefault(h => h.StartsWith("PsyTime:", StringComparison.OrdinalIgnoreCase))?.Split(':', 2)[1].Trim() ?? "";
+-            headers.RemoveAll(h => h.StartsWith("PsySig:", StringComparison.OrdinalIgnoreCase) || h.StartsWith("Content-Length:", StringComparison.OrdinalIgnoreCase));
+-            headers.Add("PsySig: " + Sign(time, rewritten));
+-            return Encoding.UTF8.GetBytes(string.Join("\r\n", headers) + "\r\n\r\n" + Encoding.UTF8.GetString(rewritten));
+-        }
+-
+         public void Dispose()
+         {
+-            pingRelay.Dispose();
++            lock(liveGate) {
++                if(httpInventory!=null && liveSession?.Client==httpInventory)liveSession.Disconnected.Cancel();
++                httpInventory?.Dispose();
++            }
+             cancellation.Cancel();
+             try { listener.Stop(); } catch { }
+             try { listener.Close(); } catch { }
+
+--- 6.0/tools/TitleProxyHost/TitleCatalogProxy.cs
++++ 67.0/tools/TitleProxyHost/TitleCatalogProxy.cs
+@@ -150,6 +150,7 @@
+                 {
+                     return started ||
+                            File.Exists(CertificateMarkerPath) ||
++                           File.Exists(Path.Combine(DataDirectory, "openssl-endpoint.json")) ||
+                            HostsContainsManagedBlock();
+                 }
+             }
+@@ -256,6 +257,7 @@
+                 activeLog = log ?? activeLog;
+                 bool hadState = started ||
+                                 File.Exists(CertificateMarkerPath) ||
++                           File.Exists(Path.Combine(DataDirectory, "openssl-endpoint.json")) ||
+                                 HostsContainsManagedBlock();
+ 
+                 // Keep the listener and its certificate alive until the redirect has
+@@ -561,6 +563,8 @@
+             byte[] publicCertificateBytes = serverCertificate.Export(X509ContentType.Cert);
+             foreach (StoreLocation storeLocation in TrustedRootStoreLocations)
+                 AddTrustedRoot(storeLocation, publicCertificateBytes);
++            // Recover an earlier trust-bundle trial without adding new trust.
++            OpenSslEndpointTrust.Recover(Path.Combine(DataDirectory, "openssl-endpoint.json"), OpenSslEndpointTrust.BundlePath);
+         }
+ 
+         private static void ValidateLoopbackTls()
+@@ -1982,6 +1986,9 @@
+                     ex));
+             }
+ 
++            try { OpenSslEndpointTrust.Recover(Path.Combine(DataDirectory, "openssl-endpoint.json"), OpenSslEndpointTrust.BundlePath); }
++            catch (Exception ex) { failures.Add(new InvalidOperationException("RocketSwap could not restore the OpenSSL trust bundle.", ex)); }
++
+             if (throwOnFailure && failures.Count == 1)
+                 throw failures[0];
+             if (throwOnFailure && failures.Count > 1)
+
+--- 6.0/tools/build-developer-handoff.ps1
++++ 67.0/tools/build-developer-handoff.ps1
+@@ -20,7 +20,7 @@
+             Add-HandoffFolder $item.FullName
+         } else {
+             if ($relative -eq 'assets/repair/helpers.zip') { continue }
+-            if ($item.Name -match '^(\.env($|\.)|\.dev\.vars($|\.)|.*\.(pdb|obj|pyc|ilk|iobj|ipdb|tmp|pfx|p12|pem|key)$)') { continue }
++            if ($item.Name -match '^(\.env($|\.)|\.dev\.vars($|\.)|.*\.(pdb|obj|pyc|ilk|iobj|ipdb|tmp|pfx|p12|pem|key|log|dpapi|save|pcap|pcapng|har)$)') { continue }
+             if ($item.Name -in @('imgui.ini','CMakeUserPresets.json','nuitka-crash-report.xml')) { continue }
+             $entries.Add($relative, $item.FullName)
+         }
+@@ -29,7 +29,7 @@
+ foreach ($folder in @('src','assets','tools','third_party','.config','cloudflare','installer','NEW INSTALLER')) {
+     Add-HandoffFolder (Join-Path $root $folder)
+ }
+-foreach ($name in @('CMakeLists.txt','CMakePresets.json','.gitignore','.gitattributes','README.md','HANDOFF_README.md','DEV_HANDOFF.md','RELEASE.md','BUILD_INSTALLER.md','battlecars-upstream.json')) {
++foreach ($name in @('CMakeLists.txt','CMakePresets.json','.gitignore','.gitattributes','README.md','HANDOFF_README.md','DEV_HANDOFF.md','RELEASE.md','BUILD_INSTALLER.md','battlecars-upstream.json','CURRENT_CHANGES.md','CHANGELOG.md','CHANGELOG-VALIDATION.md')) {
+     $source = Join-Path $root $name
+     if (!(Test-Path -LiteralPath $source -PathType Leaf)) { throw "Missing handoff document: $name" }
+     $entries.Add($name, $source)
+
+--- 6.0/tools/live-spawn-tests/LiveSpawnTests.csproj
++++ 67.0/tools/live-spawn-tests/LiveSpawnTests.csproj
+@@ -4,6 +4,7 @@
+     <Compile Include="../TitleProxyHost/ProductDeliveryRelay.cs" Link="ProductDeliveryRelay.cs" />
+     <Compile Include="../TitleProxyHost/LocalProductRegistry.cs" Link="LocalProductRegistry.cs" />
+     <Compile Include="../TitleProxyHost/LiveProductDelivery.cs" Link="LiveProductDelivery.cs" />
++    <Compile Include="../TitleProxyHost/HttpInventoryDelivery.cs" Link="HttpInventoryDelivery.cs" />
+     <Compile Include="../TitleProxyHost/PingConnectionObserver.cs" Link="PingConnectionObserver.cs" />
+     <Compile Include="../TitleProxyHost/PingPacketCodec.cs" Link="PingPacketCodec.cs" />
+     <Compile Include="../TitleProxyHost/ExperimentalPingRelay.cs" Link="ExperimentalPingRelay.cs" />
+
+--- 6.0/tools/live-spawn-tests/Program.cs
++++ 67.0/tools/live-spawn-tests/Program.cs
+@@ -244,6 +244,7 @@
+ Check(LocalProductRegistry.Read(parallelRegistry).Count == 0, "Recovery resurrected intentionally removed items.");
+ Console.WriteLine("PASS: cached-inventory launch restore, stable IDs, reconnect deduplication, interrupted-file recovery, concurrent writes, removal recovery.");
+ Console.WriteLine("PASS: headers, ACK, paints, stable IDs, visual item order, deduplication, rejection, batching, validation, automatic timeout retry, bounded retries, late ACK.");
++await HttpInventoryTests.RunAsync();
+ 
+ sealed class GameSocket : WebSocket
+ {
+
+--- 6.0/tools/local-title-tests/Tests.csproj
++++ 67.0/tools/local-title-tests/Tests.csproj
+@@ -1,4 +1,5 @@
+ <Project Sdk="Microsoft.NET.Sdk">
+   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+   <ItemGroup><Compile Include="../SwapperBridge/EncryptedPackageLayout.cs" Link="EncryptedPackageLayout.cs" /><Compile Include="../SwapperBridge/TitleNameUpdate.cs" Link="TitleNameUpdate.cs" /><Compile Include="../SwapperBridge/ScoreboardTitleUpdate.cs" Link="ScoreboardTitleUpdate.cs" /></ItemGroup>
++  <ItemGroup><Compile Include="../SwapperBridge/PaintFinishRespawn.cs" Link="PaintFinishRespawn.cs" /></ItemGroup>
+ </Project>
+
+--- 6.0/tools/local-title-tests/verify_title_script.py
++++ 67.0/tools/local-title-tests/verify_title_script.py
+@@ -14,12 +14,12 @@
+     path = patched.resolve_object_path(index + 1)
+     if original.object_data(old_export) != patched.object_data(new_export):
+         changed.append(path)
+-    if path == 'GFxData_PRI_TA.SetPlayerTitle':
++    if path in ('GFxData_PRI_TA.SetPlayerTitle', 'Car_TA.UpdateTeamLoadout'):
+         assert replace(new_export, serial_size=old_export.serial_size, serial_offset=old_export.serial_offset) == old_export
+     else:
+         assert old_export == new_export, path
+-assert changed == ['GFxData_PRI_TA.SetPlayerTitle'], changed
+-idx = next(i for i in range(len(patched.exports)) if patched.resolve_object_path(i+1) == changed[0])
++assert set(changed) == {'GFxData_PRI_TA.SetPlayerTitle', 'Car_TA.UpdateTeamLoadout'}, changed
++idx = next(i for i in range(len(patched.exports)) if patched.resolve_object_path(i+1) == 'GFxData_PRI_TA.SetPlayerTitle')
+ old, raw = original.object_data(original.exports[idx]), patched.object_data(patched.exports[idx])
+ memory_size, disk_size = struct.unpack_from('<ii', raw, 40)
+ old_memory, old_disk = struct.unpack_from('<ii', old, 40)
+@@ -33,7 +33,7 @@
+     assert struct.unpack_from('<H', moved, disk_offset+1)[0] == memory_target + memory_delta
+     struct.pack_into('<H', moved, disk_offset+1, memory_target)
+ assert bytes(moved) == old[48:48+old_disk], 'Original rendering/anonymization/stat title logic changed'
+-# The setter is relocated to appended storage; no other export is relocated.
++# Both cosmetic corrections use appended storage; unrelated exports stay put.
+ assert patched.exports[idx].serial_offset >= max(e.serial_offset + e.serial_size for e in original.exports)
+ pos = mem = 0
+ nodes = {}
+@@ -122,5 +122,5 @@
+ for selected in ['FirstRocketeer', 'Moderator', 'None'] * 4:
+     for incoming in ['', 'None', 'ServerFallback']:
+         execute(True, selected, incoming)
+-print('PASS: only scoreboard setter changed; native PRI functions, other exports, tables and rendering/privacy/style logic preserved.')
++print('PASS: only scoreboard setter and local paint restoration changed; native PRI functions, other exports, tables and rendering/privacy/style logic preserved.')
+ print('PASS: loaded branch/context offsets; local/opponent, missing-shell/profile/loadout, cleared/changed titles and repeated empty-server refreshes.')
+
+--- 6.0/tools/painted-redirect-tests/Tests.csproj
++++ 67.0/tools/painted-redirect-tests/Tests.csproj
+@@ -11,4 +11,5 @@
+     <Compile Include="../SwapperBridge/TitleNameUpdate.cs" Link="TitleNameUpdate.cs" />
+     <Reference Include="Rocket Redirect Safe"><HintPath>../SwapperBridge/lib/Rocket Redirect Safe.dll</HintPath></Reference>
+   <Compile Include="../SwapperBridge/ScoreboardTitleUpdate.cs" Link="ScoreboardTitleUpdate.cs" /></ItemGroup>
++  <ItemGroup><Compile Include="../SwapperBridge/PaintFinishRespawn.cs" Link="PaintFinishRespawn.cs" /></ItemGroup>
+ </Project>
