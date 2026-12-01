@@ -180,7 +180,9 @@ RocketSwap downloads the Rocket League package keys from
 Cloudflare Pages project named `rocketswap-data`. The app accepts them only if
 `keys.txt.sig` is signed with the update key above, never moves back to an older
 keys version, and keeps a verified copy in `%LOCALAPPDATA%\RocketSwapRS\Keys`.
-The keys are never committed to this repository.
+The keys are never committed to this repository, and release packages no
+longer include them: `tools/build-production.ps1` removes them after the last
+package check and stops the build if a key file is left anywhere.
 
 After a Rocket League update adds keys:
 

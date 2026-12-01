@@ -123,6 +123,23 @@ dotnet run --project (Join-Path $PSScriptRoot 'spawn-release-contract-tests/Test
     (Join-Path $stage 'bin/assets/tools/title-proxy/RocketSwap.TitleProxyHost.dll') (Join-Path $build 'packaged-spawn-contract-fixture')
 if ($LASTEXITCODE -ne 0) { throw 'Packaged inventory restore/replay contracts failed.' }
 
+# Rocket League package keys are not shipped. RocketSwap downloads them, signed,
+# from data.rocketswap.dev (src/update/GameKeys.cpp); the checks above were the
+# last step that needed them. Remove them before the repair archive is built so
+# Repair and the install check never expect them either.
+$stagedTools = Join-Path $stage 'bin/assets/tools'
+foreach ($keyFile in @('custom-textures/keys.txt', 'rank/backend/keys.txt', 'swapper/keys.txt',
+                       'swapper/Resources/keys.txt', 'rocketswap-textures/assets/upk_keys.txt',
+                       'rocketswap-textures/win-x64/assets/upk_keys.txt')) {
+    Remove-Item -LiteralPath (Join-Path $stagedTools $keyFile) -Force -ErrorAction SilentlyContinue
+}
+$shippedKeys = @(Get-ChildItem -LiteralPath $stage -Recurse -File |
+    Where-Object { @('keys.txt', 'upk_keys.txt') -contains $_.Name.ToLowerInvariant() })
+if ($shippedKeys.Count -gt 0) {
+    throw "Release audit found game key files that must not ship:`n" +
+        (($shippedKeys | ForEach-Object { $_.FullName.Substring($stage.Length + 1) }) -join [Environment]::NewLine)
+}
+
 $forbiddenExtensions = @('.pdb', '.map', '.ilk', '.iobj', '.ipdb', '.cpp', '.c', '.h', '.hpp', '.rc', '.cs', '.py', '.ps1')
 $leaks = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
     $extension = $_.Extension.ToLowerInvariant()
