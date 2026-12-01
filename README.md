@@ -1,5 +1,5 @@
 <p align="center">
-  <a href="https://rocketswap.dev/"><img src=".github/readme/banner.svg" width="100%" alt="RocketSwap: Rocket League customization for Windows. Native, fast and open source. rocketswap.dev"></a>
+  <a href="https://rocketswap.dev/"><img src=".github/readme/banner.svg" width="100%" alt="RocketSwap: Rocket League customization app for Windows. rocketswap.dev"></a>
 </p>
 
 <p align="center">
