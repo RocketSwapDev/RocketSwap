@@ -212,7 +212,7 @@ A full release rebuilds every helper, runs all the contract tests and makes the 
 
 ## Contributing
 
-Bug reports, fixes and new features are welcome. Please read **[CONTRIBUTING.md](CONTRIBUTING.md)** before opening a pull request, and talk to us on [Discord](https://discord.gg/Gfdvwjdwz4) before starting something big.
+Bug reports, fixes and new features are welcome. Please read **[CONTRIBUTING.md](CONTRIBUTING.md)** before opening a pull request and **[TESTING.md](TESTING.md)** for how to test it, and talk to us on [Discord](https://discord.gg/Gfdvwjdwz4) before starting something big. Found a security problem? See **[SECURITY.md](SECURITY.md)** and report it privately.
 
 <p align="center"><img src=".github/readme/divider.svg" width="100%" alt=""></p>
 
