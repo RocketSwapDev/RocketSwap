@@ -172,3 +172,28 @@ once; users of older builds then need a manual reinstall.
   side.
 - Versions before 2.6.7 do not check signatures; publishing the `.sig` does not
   affect them.
+
+## Publishing game keys
+
+RocketSwap downloads the Rocket League package keys from
+`https://data.rocketswap.dev/keys/v1/` (`keys.txt` and `keys.txt.sig`), a
+Cloudflare Pages project named `rocketswap-data`. The app accepts them only if
+`keys.txt.sig` is signed with the update key above, never moves back to an older
+keys version, and keeps a verified copy in `%LOCALAPPDATA%\RocketSwapRS\Keys`.
+The keys are never committed to this repository.
+
+After a Rocket League update adds keys:
+
+1. Put the new `keys.txt` in the upload folder (outside this repository), at
+   `keys\v1\keys.txt`, next to `_headers` and `robots.txt`.
+2. Sign it with a **higher** keys version than the current one (use the date):
+
+   ```powershell
+   tools\sign-update.ps1 -KeysFile <upload folder>\keys\v1\keys.txt -Version 2026.12.15 -KeyPath D:\keys\rocketswap-update.key
+   ```
+
+3. Upload the whole folder as a new deployment of the `rocketswap-data` Pages
+   project (dashboard: Workers & Pages > rocketswap-data > Create deployment,
+   or `wrangler pages deploy <upload folder> --project-name rocketswap-data --branch main`).
+4. Check `https://data.rocketswap.dev/keys/v1/keys.txt.sig` shows the new
+   version. Running apps pick it up within 30 minutes, or at their next launch.
