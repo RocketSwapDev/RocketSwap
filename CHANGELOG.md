@@ -1,3 +1,12 @@
+# RocketSwap v2.7.1
+
+Game Keys Update. Changes from v2.7.0.
+
+- RocketSwap now downloads the Rocket League package keys it needs from `data.rocketswap.dev` instead of shipping them in the download. The keys are signed with the RocketSwap release key, and RocketSwap refuses any keys that aren't, or that are older than the ones it already has.
+- New keys after a Rocket League update reach you automatically: RocketSwap checks when it starts and before each launch, and keeps working offline with the keys it already has.
+- Release packages no longer include the keys.
+- Settings > Feature checks shows a new **Game keys** row, and Custom Textures tells you when the keys haven't been downloaded yet instead of failing with a helper error.
+
 # RocketSwap v2.5.1
 
 Offline Spawning & Launch Recovery Update - Unreleased. Changes from v2.5.0.
