@@ -65,7 +65,7 @@ supply its password through the release environment. This signs the portable
 or Obfuscar mapping files.
 
 Portable builds use the same updater UI as RocketSwap 1.x. The app asks GitHub
-for the latest published `RocketSwap_data` release, downloads its
+for the latest published `RocketSwapDev/RocketSwap` release, downloads its
 `rocketswap.zip` and `rocketswap.zip.sig`, verifies the signature, then starts
 the bundled `updater.exe` through `RocketSwap.UpdateBootstrap.exe`. The bootstrap
 waits for the native app to finish shutting down before the updater replaces the

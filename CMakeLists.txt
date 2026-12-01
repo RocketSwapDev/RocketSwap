@@ -36,7 +36,7 @@ if(ROCKETSWAP_PRIVATE_BUILD_ID)
 endif()
 
 # Public GitHub locations (RocketSwap has no server of its own).
-set(ROCKETSWAP_RELEASES_REPO "AC-Storm-YT/RocketSwap_data" CACHE STRING "owner/name of the repository whose releases carry rocketswap.zip")
+set(ROCKETSWAP_RELEASES_REPO "RocketSwapDev/RocketSwap" CACHE STRING "owner/name of the repository whose releases carry rocketswap.zip")
 set(ROCKETSWAP_CHANGELOG_URL "https://raw.githubusercontent.com/AC-Storm-YT/RocketSwap-Changelogs/main/changelog.txt" CACHE STRING "Raw URL of the plain-text changelog")
 set(ROCKETSWAP_ISSUES_URL "https://github.com/${ROCKETSWAP_RELEASES_REPO}/issues/new" CACHE STRING "Page for opening a new issue")
 

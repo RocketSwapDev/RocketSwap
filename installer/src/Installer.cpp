@@ -18,9 +18,9 @@
 namespace rs {
 namespace {
 // GitHub redirects this to the newest published (non-draft, non-pre-release) package.
-constexpr wchar_t LatestPackageUrl[]=L"https://github.com/AC-Storm-YT/RocketSwap_data/releases/latest/download/rocketswap.zip";
+constexpr wchar_t LatestPackageUrl[]=L"https://github.com/RocketSwapDev/RocketSwap/releases/latest/download/rocketswap.zip";
 // The owner's signature for that package (see src/update/UpdateSignature.h in the app tree).
-constexpr wchar_t LatestSignatureUrl[]=L"https://github.com/AC-Storm-YT/RocketSwap_data/releases/latest/download/rocketswap.zip.sig";
+constexpr wchar_t LatestSignatureUrl[]=L"https://github.com/RocketSwapDev/RocketSwap/releases/latest/download/rocketswap.zip.sig";
 constexpr char UnsignedRelease[]="The latest RocketSwap release is not signed (rocketswap.zip.sig is missing), so it was not installed. Please retry later.";
 std::wstring Wide(const std::string& s){if(s.empty())return {};int n=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,s.data(),int(s.size()),nullptr,0);if(!n)throw std::runtime_error("Invalid UTF-8 in package.");std::wstring out(n,0);MultiByteToWideChar(CP_UTF8,0,s.data(),int(s.size()),out.data(),n);return out;}
 void Check(std::atomic_bool& cancel){if(cancel.load())throw std::runtime_error("Installation canceled. Your previous installation is unchanged.");}
