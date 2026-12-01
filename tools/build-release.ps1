@@ -1,5 +1,5 @@
 param(
-    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.6.7',
+    [ValidatePattern('^\d+\.\d+\.\d+$')][string]$Version = '2.7.0',
     [string]$PrivateBuildId = '',
     [switch]$SkipManagedProtection,
     [string]$CertificatePath = '',
