@@ -20,4 +20,13 @@ struct GameKeysResult {
 // minutes. Works offline once keys have been downloaded. Thread-safe.
 GameKeysResult EnsureGameKeys(const std::filesystem::path& assets);
 
+// True when the helpers under |assets| have keys installed. No network; safe
+// on the UI thread. EnsureGameKeys runs at startup and before each launch.
+bool HaveGameKeys(const std::filesystem::path& assets);
+
+// Shown when a feature needs the keys before they have been downloaded.
+inline constexpr char kGameKeysMissing[] =
+    "RocketSwap is still downloading the game keys. Check your internet connection, "
+    "restart RocketSwap and try again.";
+
 }  // namespace rs::update

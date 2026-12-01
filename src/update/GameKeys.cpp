@@ -152,6 +152,11 @@ void InstallForHelpers(const fs::path& assets, const fs::path& folder, const std
 
 }  // namespace
 
+bool HaveGameKeys(const fs::path& assets) {
+    std::error_code error;
+    return fs::is_regular_file(assets / kTargets[0], error);
+}
+
 GameKeysResult EnsureGameKeys(const fs::path& assets) {
     static std::mutex mutex;
     static ULONGLONG lastCheck = 0;
