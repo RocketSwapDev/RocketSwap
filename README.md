@@ -5,7 +5,7 @@
 <p align="center">
   <a href="https://rocketswap.dev/"><img alt="Website: rocketswap.dev" src="https://img.shields.io/badge/website-rocketswap.dev-5e6ad2?style=for-the-badge"></a>
   <a href="https://discord.gg/Gfdvwjdwz4"><img alt="Discord: join the server" src="https://img.shields.io/badge/Discord-join%20the%20server-5e6ad2?style=for-the-badge"></a>
-  <a href="https://github.com/RocketSwapDev/RocketSwap/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/RocketSwapDev/RocketSwap?style=for-the-badge&label=release&color=18c7c0"></a>
+  <a href="https://github.com/AC-Storm-YT/RocketSwap_data/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/AC-Storm-YT/RocketSwap_data?style=for-the-badge&label=release&color=18c7c0"></a>
   <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-5e6ad2?style=for-the-badge"></a>
   <br>
   <img alt="Windows 10 / 11 x64" src="https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-2f80ed?style=for-the-badge">
@@ -149,7 +149,7 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
 
 ## Download
 
-1. Go to **[rocketswap.dev](https://rocketswap.dev/)** or the [latest release](https://github.com/RocketSwapDev/RocketSwap/releases/latest).
+1. Go to **[rocketswap.dev](https://rocketswap.dev/)** or the [latest release](https://github.com/AC-Storm-YT/RocketSwap_data/releases/latest).
 2. Run the installer. RocketSwap needs **Windows 10 or 11 (64-bit)** and Rocket League from **Epic Games** or **Steam**.
 3. Open RocketSwap. If your Rocket League folder isn't found automatically, pick it in **Settings**. Then launch the game from the **Launch** page.
 
@@ -225,5 +225,5 @@ The artwork in `.github/readme` was made for this repository. RocketSwap is not 
 <p align="center">
   <a href="https://rocketswap.dev/"><b>rocketswap.dev</b></a> ·
   <a href="https://discord.gg/Gfdvwjdwz4"><b>Discord</b></a> ·
-  <a href="https://github.com/RocketSwapDev/RocketSwap/releases/latest"><b>Releases</b></a>
+  <a href="https://github.com/AC-Storm-YT/RocketSwap_data/releases/latest"><b>Releases</b></a>
 </p>

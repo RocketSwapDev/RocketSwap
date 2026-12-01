@@ -65,7 +65,7 @@ supply its password through the release environment. This signs the portable
 or Obfuscar mapping files.
 
 Portable builds use the same updater UI as RocketSwap 1.x. The app asks GitHub
-for the latest published `RocketSwapDev/RocketSwap` release, downloads its
+for the latest published `AC-Storm-YT/RocketSwap_data` release, downloads its
 `rocketswap.zip` and `rocketswap.zip.sig`, verifies the signature, then starts
 the bundled `updater.exe` through `RocketSwap.UpdateBootstrap.exe`. The bootstrap
 waits for the native app to finish shutting down before the updater replaces the
@@ -131,6 +131,14 @@ tools\sign-update.ps1 -GenerateKey -KeyPath D:\RocketSwapKeys\rocketswap-update.
   a key file.
 
 ### Each release: sign and upload
+
+**Where to publish:** while `RocketSwapDev/RocketSwap` is private, publish every
+release on the public **`AC-Storm-YT/RocketSwap_data`** repository (tag `vX.Y.Z`,
+with `rocketswap.zip` and `rocketswap.zip.sig`), and keep `changelog.txt` on its
+`main` branch. The app, the installer and `tools/get-helpers.ps1` read from
+there (`ROCKETSWAP_RELEASES_REPO` / `ROCKETSWAP_CHANGELOG_URL` in `CMakeLists.txt`).
+When the source repository goes public, switch those settings in a release and
+keep publishing to `RocketSwap_data` for a while so older installs still update.
 
 Pass the key to the release build. After the normal build it zips the portable
 folder (contents at the ZIP root) and signs it:

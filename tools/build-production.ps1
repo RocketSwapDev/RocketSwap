@@ -89,7 +89,10 @@ if (-not $?) { throw 'Visual Studio developer environment setup failed.' }
 & (Join-Path $PSScriptRoot 'build-feature-runtime.ps1')
 if (-not $?) { throw 'Feature runtime build failed.' }
 
+# -U drops values cached by an earlier configure, so the version and the public
+# release, changelog and issue links always come from CMakeLists.txt.
 & $cmake -S $root -B $build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+    -U ROCKETSWAP_BUILD_VERSION -U ROCKETSWAP_RELEASES_REPO -U ROCKETSWAP_CHANGELOG_URL -U ROCKETSWAP_ISSUES_URL `
     "-DCMAKE_MAKE_PROGRAM=$ninja" "-DROCKETSWAP_PRIVATE_BUILD_ID:STRING=$PrivateBuildId"
 if ($LASTEXITCODE -ne 0) { throw 'CMake configuration failed.' }
 & $cmake --build $build --target RocketSwap RocketSwapUpdateBootstrap RocketSwapLegacyLauncher RocketSwapOverlayContracts RocketSwapLaunchContracts RocketSwapUpdateBootstrapContracts RocketSwapUpdateSignatureContracts RocketSwapPublicErrorContracts
