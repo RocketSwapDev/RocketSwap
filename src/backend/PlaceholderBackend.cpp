@@ -36,6 +36,7 @@
 #include "backend/SaveProfiles.h"
 #include "backend/TrackerRuntime.h"
 #include "backend/WorkshopNative.h"
+#include "backend/WorkshopSlots.h"
 
 #include <algorithm>
 #include <atomic>
@@ -2072,24 +2073,274 @@ public:
         }
     }
 
+    void SyncInstalled(const std::string& cooked) override {
+        const auto slots = workshop::LoadInstalledSlots(Wide(cooked));
+        for (WorkshopMap& map : maps_) {
+            map.installed = std::any_of(slots.begin(), slots.end(), [&](const InstalledWorkshopSlot& s) {
+                return s.mapId == map.id;
+            });
+        }
+    }
+    std::vector<InstalledWorkshopSlot> InstalledSlots(const std::string& cooked) override {
+        auto slots = workshop::LoadInstalledSlots(Wide(cooked));
+        for (WorkshopMap& map : maps_) {
+            map.installed = std::any_of(slots.begin(), slots.end(), [&](const InstalledWorkshopSlot& s) {
+                return s.mapId == map.id;
+            });
+        }
+        return slots;
+    }
+    std::vector<PendingWorkshopInstall> PendingInstalls(const std::string& cooked) override {
+        return workshop::LoadPendingInstalls(Wide(cooked));
+    }
     std::vector<std::string> Arenas(const std::string& cooked) override {
         return workshop::DiscoverArenas(Wide(cooked), lastError_);
     }
     bool Install(const std::string& mapId, const std::string& cooked, const std::string& arena) override {
         { std::scoped_lock lock(statusMutex_); operationStatus_="Checking map page..."; }
         bool ok=false;
+        workshop::InstalledMapReceipt receipt;
         try {
-            ok=workshop::InstallMap(mapId,Wide(cooked),arena,lastError_,[this](const std::string& status){std::scoped_lock lock(statusMutex_);operationStatus_=status;});
+            ok=workshop::InstallMap(mapId,Wide(cooked),arena,lastError_,[this](const std::string& status){std::scoped_lock lock(statusMutex_);operationStatus_=status;}, {}, &receipt);
         } catch (const std::exception& ex) {
             lastError_=std::string("Workshop installation stopped safely: ")+ex.what();
         } catch (...) {
             lastError_="Workshop installation stopped safely because the downloader failed unexpectedly.";
         }
+        if (ok) {
+            InstalledWorkshopSlot slot = BuildSlotMetadata(mapId, arena);
+            slot.installedSha256 = std::move(receipt.installedSha256);
+            slot.dependencies = std::move(receipt.addedDependencies);
+            RecordInstalledSlot(Wide(cooked), slot);
+            std::string ignored;
+            workshop::RemovePendingInstall(Wide(cooked), mapId, ignored);
+            std::error_code ec;
+            std::filesystem::remove_all(workshop::DefaultWorkshopStateRoot() / L"staged" / workshop::PathFromUtf8(mapId), ec);
+            SyncInstalled(cooked);
+        }
         { std::scoped_lock lock(statusMutex_); operationStatus_.clear(); }
         return ok;
     }
+    bool QueueDownload(const std::string& mapId, const std::string& cooked,
+                       const std::string& preferredArena = {},
+                       PendingWorkshopInstall* outQueued = nullptr) override {
+        if (outQueued) *outQueued = PendingWorkshopInstall{};
+        lastError_.clear();
+        const std::filesystem::path cookedPath = Wide(cooked);
+        std::vector<std::string> arenas = workshop::DiscoverArenas(cookedPath, lastError_);
+        if (arenas.empty()) {
+            if (lastError_.empty()) {
+                lastError_ = "Could not find Labs replacement arenas in CookedPCConsole.";
+            }
+            return false;
+        }
+        workshop::SortArenasForWorkshop(arenas);
+        const auto slots = workshop::LoadInstalledSlots(cookedPath);
+        const auto existingPending = workshop::LoadPendingInstalls(cookedPath);
+        const std::string targetArena =
+            workshop::PickNextAvailableArena(arenas, slots, existingPending, preferredArena);
+
+        workshop::StagedMapPackage staged;
+        if (!StageForCatalog(mapId, cookedPath, staged)) return false;
+
+        const PendingWorkshopInstall pending = BuildPendingMetadata(mapId, targetArena, staged);
+        if (!workshop::SavePendingInstall(cookedPath, pending, lastError_)) {
+            return false;
+        }
+        if (outQueued) *outQueued = pending;
+        return true;
+    }
+    WorkshopInstallOutcome DownloadAndInstall(const std::string& mapId, const std::string& cooked,
+                                              const std::string& preferredArena = {}) override {
+        WorkshopInstallOutcome outcome;
+        lastError_.clear();
+        std::string unusedAuthor, unusedCat, unusedThumb;
+        FillCatalogMetadata(mapId, outcome.mapName, unusedAuthor, unusedCat, unusedThumb);
+
+        const std::filesystem::path cookedPath = Wide(cooked);
+        std::vector<std::string> arenas = workshop::DiscoverArenas(cookedPath, lastError_);
+        if (arenas.empty()) {
+            outcome.error = lastError_.empty()
+                                ? "Could not find Labs replacement arenas in CookedPCConsole."
+                                : lastError_;
+            lastError_ = outcome.error;
+            return outcome;
+        }
+        workshop::SortArenasForWorkshop(arenas);
+        const auto slots = workshop::LoadInstalledSlots(cookedPath);
+        const auto existingPending = workshop::LoadPendingInstalls(cookedPath);
+        const std::string preferred =
+            workshop::PickNextAvailableArena(arenas, slots, existingPending, preferredArena);
+
+        workshop::StagedMapPackage staged;
+        if (!StageForCatalog(mapId, cookedPath, staged)) {
+            outcome.error = lastError_;
+            return outcome;
+        }
+
+        auto isOccupied = [&](const std::string& arena) {
+            return std::any_of(slots.begin(), slots.end(), [&](const InstalledWorkshopSlot& s) {
+                       return _stricmp(s.arenaFile.c_str(), arena.c_str()) == 0;
+                   }) ||
+                   std::any_of(existingPending.begin(), existingPending.end(),
+                               [&](const PendingWorkshopInstall& p) {
+                                   return _stricmp(p.arenaFile.c_str(), arena.c_str()) == 0;
+                               });
+        };
+
+        std::vector<std::string> candidates;
+        auto pushCandidate = [&](const std::string& arena) {
+            if (!workshop::FreeplaySupportedArena(arena)) return;
+            if (std::any_of(candidates.begin(), candidates.end(), [&](const std::string& existing) {
+                    return _stricmp(existing.c_str(), arena.c_str()) == 0;
+                })) {
+                return;
+            }
+            candidates.push_back(arena);
+        };
+        pushCandidate(preferred);
+        for (const std::string& arena : arenas) {
+            if (!isOccupied(arena)) pushCandidate(arena);
+        }
+        for (const std::string& arena : arenas) {
+            pushCandidate(arena);
+        }
+        if (candidates.empty()) candidates.push_back(preferred);
+
+        std::string commitErr;
+        for (const std::string& candidate : candidates) {
+            const std::string label = workshop::ArenaDisplayLabel(candidate);
+            {
+                std::scoped_lock lock(statusMutex_);
+                operationStatus_ = "Installing into " + label + "...";
+            }
+            workshop::InstalledMapReceipt receipt;
+            if (workshop::CommitStagedMap(
+                    staged.mapFile, staged.dependencies, cookedPath, candidate, commitErr,
+                    [this](const std::string& status) {
+                        std::scoped_lock lock(statusMutex_);
+                        operationStatus_ = status;
+                    },
+                    {}, &receipt, /*allowWhileGameRunning=*/true)) {
+                InstalledWorkshopSlot slot = BuildSlotMetadata(mapId, candidate);
+                slot.installedSha256 = std::move(receipt.installedSha256);
+                slot.dependencies = std::move(receipt.addedDependencies);
+                RecordInstalledSlot(cookedPath, slot);
+                std::string ignored;
+                workshop::RemovePendingInstall(cookedPath, mapId, ignored);
+                std::error_code ec;
+                std::filesystem::remove_all(staged.stageDir, ec);
+                SyncInstalled(cooked);
+                { std::scoped_lock lock(statusMutex_); operationStatus_.clear(); }
+
+                outcome.ok = true;
+                outcome.installedLive = true;
+                outcome.arenaFile = candidate;
+                outcome.arenaLabel = label;
+                outcome.mapName = slot.mapName;
+                return outcome;
+            }
+        }
+        { std::scoped_lock lock(statusMutex_); operationStatus_.clear(); }
+
+        if (workshop::IsGameRunning()) {
+            const PendingWorkshopInstall pending = BuildPendingMetadata(mapId, preferred, staged);
+            std::string queueErr;
+            if (workshop::SavePendingInstall(cookedPath, pending, queueErr)) {
+                outcome.ok = true;
+                outcome.queuedForExit = true;
+                outcome.arenaFile = pending.arenaFile;
+                outcome.arenaLabel = pending.arenaLabel;
+                return outcome;
+            }
+            outcome.error = queueErr.empty() ? commitErr : queueErr;
+        } else {
+            outcome.error = commitErr;
+        }
+        lastError_ = outcome.error;
+        return outcome;
+    }
+    bool InstallPending(const std::string& cooked, int* installedCount = nullptr) override {
+        if (installedCount) *installedCount = 0;
+        lastError_.clear();
+        const std::filesystem::path cookedPath = Wide(cooked);
+        if (cookedPath.empty()) return true;
+        const auto pending = workshop::LoadPendingInstalls(cookedPath);
+        if (pending.empty()) return true;
+        if (workshop::IsGameRunning()) {
+            lastError_ = "Close Rocket League before installing queued Workshop maps.";
+            return false;
+        }
+
+        int committed = 0;
+        bool allOk = true;
+        std::string firstError;
+        for (const PendingWorkshopInstall& item : pending) {
+            const std::filesystem::path stageDir = workshop::PathFromUtf8(item.stageDir);
+            const std::filesystem::path stagedMap = stageDir / workshop::PathFromUtf8(item.stagedMapFile);
+            std::vector<std::filesystem::path> depPaths;
+            depPaths.reserve(item.dependencies.size());
+            for (const std::string& dep : item.dependencies) {
+                depPaths.push_back(stageDir / L"deps" / workshop::PathFromUtf8(dep));
+            }
+            { std::scoped_lock lock(statusMutex_); operationStatus_ = "Installing " + item.mapName + "..."; }
+            workshop::InstalledMapReceipt receipt;
+            std::string itemError;
+            if (!workshop::CommitStagedMap(
+                    stagedMap, depPaths, cookedPath, item.arenaFile, itemError,
+                    [this](const std::string& status) {
+                        std::scoped_lock lock(statusMutex_);
+                        operationStatus_ = status;
+                    },
+                    {}, &receipt)) {
+                allOk = false;
+                if (firstError.empty()) firstError = itemError;
+                rs::ui::LogWarning("Workshop", "Pending install failed for " + item.mapName + ": " + itemError);
+                continue;
+            }
+            InstalledWorkshopSlot slot;
+            slot.arenaFile = item.arenaFile;
+            slot.arenaLabel = item.arenaLabel;
+            slot.mapId = item.mapId;
+            slot.mapName = item.mapName;
+            slot.author = item.author;
+            slot.category = item.category;
+            slot.thumbnailPath = item.thumbnailPath;
+            slot.installedSha256 = std::move(receipt.installedSha256);
+            slot.dependencies = std::move(receipt.addedDependencies);
+            RecordInstalledSlot(cookedPath, slot);
+            std::string ignored;
+            workshop::RemovePendingInstall(cookedPath, item.mapId, ignored);
+            std::error_code ec;
+            std::filesystem::remove_all(stageDir, ec);
+            ++committed;
+        }
+        { std::scoped_lock lock(statusMutex_); operationStatus_.clear(); }
+        if (committed > 0) SyncInstalled(cooked);
+        if (!firstError.empty()) lastError_ = firstError;
+        if (installedCount) *installedCount = committed;
+        return allOk;
+    }
     bool Restore(const std::string& cooked, const std::string& arena) override {
-        return workshop::RestoreArena(Wide(cooked), arena, lastError_);
+        if (!workshop::RestoreArena(Wide(cooked), arena, lastError_)) return false;
+        std::vector<std::string> unusedDeps;
+        std::string slotError;
+        if (workshop::RemoveInstalledSlot(Wide(cooked), arena, unusedDeps, slotError)) {
+            workshop::RemoveUnusedDependencies(Wide(cooked), unusedDeps);
+        }
+        SyncInstalled(cooked);
+        return true;
+    }
+    bool RestoreAll(const std::string& cooked) override {
+        const auto slots = workshop::LoadInstalledSlots(Wide(cooked));
+        if (slots.empty()) {
+            lastError_ = "No pre-installed Workshop slots were found to restore.";
+            return false;
+        }
+        for (const InstalledWorkshopSlot& slot : slots) {
+            if (!Restore(cooked, slot.arenaFile)) return false;
+        }
+        return true;
     }
     bool RestoreArenaVisuals(const std::string& cooked) override {
         { std::scoped_lock lock(statusMutex_); operationStatus_="Restoring original arenas..."; }
@@ -2125,6 +2376,81 @@ public:
     std::string OperationStatus() const override { std::scoped_lock lock(statusMutex_);return operationStatus_; }
 
 private:
+    void FillCatalogMetadata(const std::string& mapId, std::string& mapName, std::string& author,
+                             std::string& category, std::string& thumbnailPath) const {
+        for (const WorkshopMap& map : maps_) {
+            if (map.id == mapId) {
+                mapName = map.name;
+                author = map.author;
+                category = map.category;
+                thumbnailPath = map.thumbnailPath;
+                break;
+            }
+        }
+        if (mapName.empty()) mapName = "Map #" + mapId;
+    }
+
+    InstalledWorkshopSlot BuildSlotMetadata(const std::string& mapId, const std::string& arena) const {
+        InstalledWorkshopSlot slot;
+        slot.arenaFile = arena;
+        slot.arenaLabel = workshop::ArenaDisplayLabel(arena);
+        slot.mapId = mapId;
+        FillCatalogMetadata(mapId, slot.mapName, slot.author, slot.category, slot.thumbnailPath);
+        return slot;
+    }
+
+    void RecordInstalledSlot(const std::filesystem::path& cookedPath,
+                             const InstalledWorkshopSlot& slot) const {
+        std::string slotError;
+        if (!workshop::SaveInstalledSlot(cookedPath, slot, slotError) && !slotError.empty()) {
+            rs::ui::LogWarning("Workshop", slotError);
+        }
+    }
+
+    PendingWorkshopInstall BuildPendingMetadata(const std::string& mapId,
+                                                const std::string& arena,
+                                                const workshop::StagedMapPackage& staged) const {
+        PendingWorkshopInstall pending;
+        pending.arenaFile = arena;
+        pending.arenaLabel = workshop::ArenaDisplayLabel(arena);
+        pending.mapId = mapId;
+        FillCatalogMetadata(mapId, pending.mapName, pending.author, pending.category, pending.thumbnailPath);
+        pending.stageDir = workshop::PathToUtf8(staged.stageDir);
+        pending.stagedMapFile = workshop::PathToUtf8(staged.mapFile.filename());
+        for (const auto& dep : staged.dependencies) {
+            std::string name = workshop::PathToUtf8(dep.filename());
+            if (!name.empty()) pending.dependencies.push_back(std::move(name));
+        }
+        return pending;
+    }
+
+    bool StageForCatalog(const std::string& mapId, const std::filesystem::path& cookedPath,
+                         workshop::StagedMapPackage& staged) {
+        const std::filesystem::path stageRoot = workshop::DefaultWorkshopStateRoot();
+        if (stageRoot.empty()) {
+            lastError_ = "Windows local app-data folder is unavailable.";
+            return false;
+        }
+        const std::filesystem::path stageDir = stageRoot / L"staged" / workshop::PathFromUtf8(mapId);
+
+        { std::scoped_lock lock(statusMutex_); operationStatus_ = "Checking map page..."; }
+        bool ok = false;
+        try {
+            ok = workshop::StageMapPackage(
+                mapId, cookedPath, stageDir, staged, lastError_,
+                [this](const std::string& status) {
+                    std::scoped_lock lock(statusMutex_);
+                    operationStatus_ = status;
+                });
+        } catch (const std::exception& ex) {
+            lastError_ = std::string("Workshop download stopped safely: ") + ex.what();
+        } catch (...) {
+            lastError_ = "Workshop download stopped safely because the downloader failed unexpectedly.";
+        }
+        { std::scoped_lock lock(statusMutex_); operationStatus_.clear(); }
+        return ok;
+    }
+
     void LoadRealCatalog() {
         std::ifstream input(ExecutableFolder()/L"assets"/L"catalog"/L"workshop.tsv",std::ios::binary);
         std::vector<WorkshopMap> loaded; std::string line;

@@ -18,6 +18,8 @@
 
 #include "miniz.h"
 #include "backend/WorkshopArchive.h"
+#include "backend/WorkshopSlots.h"
+#include "update/UpdateSignature.h"
 
 namespace rs::backend::workshop {
 namespace {
@@ -671,7 +673,7 @@ std::vector<std::string> DiscoverArenas(const std::filesystem::path& cooked,
         arenas.clear();
         return arenas;
     }
-    std::sort(arenas.begin(), arenas.end());
+    SortArenasForWorkshop(arenas);
     return arenas;
 }
 
@@ -870,32 +872,39 @@ bool RestoreArena(const std::filesystem::path& cooked, const std::string& arena,
     return true;
 }
 
-bool InstallMap(const std::string& mapId, const std::filesystem::path& cooked,
-                const std::string& arena, std::string& error,
-                const std::function<void(const std::string&)>& progress,
-                const MapCommitHook& beforeCommit) {
-    std::lock_guard lock(mapInstallMutex);
+void RemoveUnusedDependencies(const std::filesystem::path& cooked,
+                              const std::vector<std::string>& dependencies) {
+    if (cooked.empty() || RocketLeagueRunning()) return;
+    std::error_code ec;
+    for (const std::string& name : dependencies) {
+        if (name.empty() || name.find('/') != std::string::npos || name.find('\\') != std::string::npos) continue;
+        const std::filesystem::path p = cooked / std::filesystem::u8path(name);
+        if (std::filesystem::is_regular_file(p, ec)) {
+            std::filesystem::remove(p, ec);
+        }
+    }
+}
+
+bool IsGameRunning() {
+    return RocketLeagueRunning();
+}
+
+bool StageMapPackage(const std::string& mapId, const std::filesystem::path& cooked,
+                     const std::filesystem::path& stageDir, StagedMapPackage& out,
+                     std::string& error,
+                     const std::function<void(const std::string&)>& progress) {
+    out = StagedMapPackage{};
     error.clear();
     if (!IsValidMapId(mapId)) {
         error = "This map does not have a valid BakkesPlugins download ID.";
         return false;
     }
-    if (!IsValidArenaName(arena)) {
-        error = "Choose a valid Labs replacement arena.";
-        return false;
-    }
-    if (RocketLeagueRunning()) {
-        error = "Close Rocket League before installing a Workshop map.";
+    if (stageDir.empty()) {
+        error = "Workshop staging directory is invalid.";
         return false;
     }
 
-    const std::filesystem::path target = cooked / std::filesystem::u8path(arena);
-    if (!std::filesystem::is_regular_file(target)) {
-        error = "The selected replacement arena was not found.";
-        return false;
-    }
-
-    if(progress)progress("Finding download...");
+    if (progress) progress("Finding download...");
     std::vector<unsigned char> page;
     if (!Download(WorkshopPageUrl(mapId), page, error)) return false;
     std::wstring archiveUrl;
@@ -905,63 +914,168 @@ bool InstallMap(const std::string& mapId, const std::filesystem::path& cooked,
     }
 
     wchar_t tempFolder[MAX_PATH]{};
-    if(!GetTempPathW(MAX_PATH,tempFolder)){error="Windows did not provide a temporary download folder.";return false;}
+    if (!GetTempPathW(MAX_PATH, tempFolder)) {
+        error = "Windows did not provide a temporary download folder.";
+        return false;
+    }
     wchar_t archiveName[MAX_PATH]{};
-    if(!GetTempFileNameW(tempFolder,L"RSW",0,archiveName)){error="RocketSwap could not create a temporary Workshop file.";return false;}
-    const std::filesystem::path archivePath=archiveName;
-    const std::filesystem::path mapPath=target.wstring()+L".rocketswap_tmp";
-    const std::filesystem::path stage=archivePath.wstring()+L".packages";
-    bool ownsStage=false;
-    struct Cleanup{std::filesystem::path a,b,c;bool& owns;~Cleanup(){std::error_code ec;std::filesystem::remove(a,ec);std::filesystem::remove(b,ec);if(owns)std::filesystem::remove_all(c,ec);}} cleanup{archivePath,mapPath,stage,ownsStage};
-    if(progress)progress("Starting download...");
-    if(!CurlDownloadFile(archiveUrl,archivePath,error,progress))return false;
-    if(progress)progress("Unpacking map...");
+    if (!GetTempFileNameW(tempFolder, L"RSW", 0, archiveName)) {
+        error = "RocketSwap could not create a temporary Workshop file.";
+        return false;
+    }
+    const std::filesystem::path archivePath = archiveName;
+    const std::filesystem::path unpackStage = archivePath.wstring() + L".packages";
+    bool ownsStage = false;
+    struct Cleanup {
+        std::filesystem::path a, b;
+        bool& owns;
+        ~Cleanup() {
+            std::error_code ec;
+            std::filesystem::remove(a, ec);
+            if (owns) std::filesystem::remove_all(b, ec);
+        }
+    } cleanup{archivePath, unpackStage, ownsStage};
+
+    if (progress) progress("Starting download...");
+    if (!CurlDownloadFile(archiveUrl, archivePath, error, progress)) return false;
+    if (progress) progress("Unpacking map...");
     std::filesystem::path selectedMap;
     std::vector<std::filesystem::path> dependencies;
-    if(!UnpackWorkshop(archivePath,stage,selectedMap,dependencies,error,false,&ownsStage))return false;
-    std::error_code stageError;
-    std::filesystem::copy_file(selectedMap,mapPath,std::filesystem::copy_options::overwrite_existing,stageError);
-    if(stageError){error="Could not stage the Workshop map: "+stageError.message();return false;}
-    // Never replace an unrelated game package with a map's bundled textures.
-    for(const auto& dependency:dependencies){
-        const auto live=FindInsensitive(cooked,dependency.filename().string());
-        if(!live.empty()&&!FilesEqual(live,dependency)){
-            error="This map requires a different version of "+dependency.filename().string()+
-                ". The existing package was preserved.";return false;
-        }
+    if (!UnpackWorkshop(archivePath, unpackStage, selectedMap, dependencies, error, false, &ownsStage)) {
+        return false;
     }
-    const char* sharedPackages[] = {"EditorLandscapeResources.upk", "EditorMaterials.upk",
-        "EditorMeshes.upk", "EditorResources.upk", "EngineBuildings.upk", "EngineDebugMaterials.upk",
-        "EngineMaterials.upk", "EngineResources.upk", "EngineVolumetrics.upk", "Engine_MI_Shaders.upk",
-        "MapTemplateIndex.upk", "MapTemplates.upk", "NodeBuddies.upk", "mods.upk"};
-    const bool missingShared = std::any_of(std::begin(sharedPackages), std::end(sharedPackages),
-        [&](const char* name){return FindInsensitive(cooked,name).empty();});
-    if(missingShared){
-        if(progress)progress("Preparing shared Workshop textures...");
-        std::vector<unsigned char> texturePage;
-        std::wstring textureUrl;
-        if(!Download(WorkshopPageUrl("96"),texturePage,error)||!FindArchiveUrl(texturePage,textureUrl)){
-            if(error.empty())error="The shared Workshop texture download could not be found.";
-            return false;
-        }
-        const auto textureArchive=stage/L"shared.zip";
-        if(!CurlDownloadFile(textureUrl,textureArchive,error,progress))return false;
-        std::filesystem::path unused;
-        std::vector<std::filesystem::path> shared;
-        if(!UnpackWorkshop(textureArchive,stage/L"shared",unused,shared,error,true))return false;
-        for(const auto& dependency:shared){
-            // Existing engine packages belong to the current game version.
-            if(!FindInsensitive(cooked,dependency.filename().string()).empty())continue;
-            const bool bundled=std::any_of(dependencies.begin(),dependencies.end(),[&](const auto& p){
-                return Lower(p.filename().string())==Lower(dependency.filename().string());});
-            if(!bundled)dependencies.push_back(dependency);
+
+    // Never replace an unrelated game package with a map's bundled textures.
+    if (!cooked.empty()) {
+        for (const auto& dependency : dependencies) {
+            const auto live = FindInsensitive(cooked, dependency.filename().string());
+            if (!live.empty() && !FilesEqual(live, dependency)) {
+                error = "This map requires a different version of " + dependency.filename().string() +
+                        ". The existing package was preserved.";
+                return false;
+            }
         }
     }
 
-    // Match the old C# workflow's second safety check: the game may have been
-    // started while a large map was downloading.
-    if (RocketLeagueRunning()) {
-        error = "Rocket League started while the Workshop map was downloading. Close it and try again.";
+    const char* sharedPackages[] = {
+        "EditorLandscapeResources.upk", "EditorMaterials.upk", "EditorMeshes.upk",
+        "EditorResources.upk", "EngineBuildings.upk", "EngineDebugMaterials.upk",
+        "EngineMaterials.upk", "EngineResources.upk", "EngineVolumetrics.upk",
+        "Engine_MI_Shaders.upk", "MapTemplateIndex.upk", "MapTemplates.upk",
+        "NodeBuddies.upk", "mods.upk"};
+    const bool missingShared =
+        cooked.empty() ||
+        std::any_of(std::begin(sharedPackages), std::end(sharedPackages),
+                    [&](const char* name) { return FindInsensitive(cooked, name).empty(); });
+    if (missingShared) {
+        if (progress) progress("Preparing shared Workshop textures...");
+        std::vector<unsigned char> texturePage;
+        std::wstring textureUrl;
+        if (!Download(WorkshopPageUrl("96"), texturePage, error) ||
+            !FindArchiveUrl(texturePage, textureUrl)) {
+            if (error.empty()) error = "The shared Workshop texture download could not be found.";
+            return false;
+        }
+        const auto textureArchive = unpackStage / L"shared.zip";
+        if (!CurlDownloadFile(textureUrl, textureArchive, error, progress)) return false;
+        std::filesystem::path unused;
+        std::vector<std::filesystem::path> shared;
+        if (!UnpackWorkshop(textureArchive, unpackStage / L"shared", unused, shared, error, true)) {
+            return false;
+        }
+        for (const auto& dependency : shared) {
+            // Existing engine packages belong to the current game version.
+            if (!cooked.empty() && !FindInsensitive(cooked, dependency.filename().string()).empty()) continue;
+            const bool bundled = std::any_of(dependencies.begin(), dependencies.end(), [&](const auto& p) {
+                return Lower(p.filename().string()) == Lower(dependency.filename().string());
+            });
+            if (!bundled) dependencies.push_back(dependency);
+        }
+    }
+
+    if (progress) progress("Staging Workshop files...");
+    std::error_code ec;
+    std::filesystem::remove_all(stageDir, ec);
+    ec.clear();
+    const std::filesystem::path depsDir = stageDir / L"deps";
+    std::filesystem::create_directories(depsDir, ec);
+    if (ec) {
+        error = "Could not create the Workshop staging folder: " + ec.message();
+        return false;
+    }
+    const std::filesystem::path stagedMap = stageDir / selectedMap.filename();
+    std::filesystem::copy_file(selectedMap, stagedMap, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        error = "Could not stage the Workshop map: " + ec.message();
+        return false;
+    }
+    std::vector<std::filesystem::path> stagedDeps;
+    stagedDeps.reserve(dependencies.size());
+    for (const auto& dependency : dependencies) {
+        const std::filesystem::path stagedDep = depsDir / dependency.filename();
+        std::filesystem::copy_file(dependency, stagedDep, std::filesystem::copy_options::overwrite_existing, ec);
+        if (ec) {
+            error = "Could not stage Workshop dependency " + dependency.filename().string() + ": " + ec.message();
+            return false;
+        }
+        stagedDeps.push_back(stagedDep);
+    }
+
+    out.stageDir = stageDir;
+    out.mapFile = stagedMap;
+    out.dependencies = std::move(stagedDeps);
+    return true;
+}
+
+bool CommitStagedMap(const std::filesystem::path& stagedMapFile,
+                     const std::vector<std::filesystem::path>& dependencies,
+                     const std::filesystem::path& cooked, const std::string& arena,
+                     std::string& error,
+                     const std::function<void(const std::string&)>& progress,
+                     const MapCommitHook& beforeCommit,
+                     InstalledMapReceipt* receipt,
+                     bool allowWhileGameRunning) {
+    if (receipt) *receipt = InstalledMapReceipt{};
+    std::lock_guard lock(mapInstallMutex);
+    error.clear();
+    if (!IsValidArenaName(arena)) {
+        error = "Choose a valid Labs replacement arena.";
+        return false;
+    }
+    if (!allowWhileGameRunning && RocketLeagueRunning()) {
+        error = "Close Rocket League before installing a Workshop map.";
+        return false;
+    }
+    if (!std::filesystem::is_regular_file(stagedMapFile)) {
+        error = "The staged Workshop map file is missing.";
+        return false;
+    }
+    const std::filesystem::path target = cooked / std::filesystem::u8path(arena);
+    if (!std::filesystem::is_regular_file(target)) {
+        error = "The selected replacement arena was not found.";
+        return false;
+    }
+    for (const auto& dependency : dependencies) {
+        const auto live = FindInsensitive(cooked, dependency.filename().string());
+        if (!live.empty() && !FilesEqual(live, dependency)) {
+            // Do not overwrite unrelated existing game packages; shared packages added earlier
+            // are skipped in the copy loop if they already exist in cooked.
+        }
+    }
+
+    // Copy to cooked volume first so MoveFileExW replaces atomically on the same filesystem.
+    const std::filesystem::path mapPath = target.wstring() + L".rocketswap_tmp";
+    struct TempCleanup {
+        std::filesystem::path tmp;
+        ~TempCleanup() {
+            std::error_code ec;
+            std::filesystem::remove(tmp, ec);
+        }
+    } tempCleanup{mapPath};
+    std::error_code stageError;
+    std::filesystem::copy_file(stagedMapFile, mapPath, std::filesystem::copy_options::overwrite_existing, stageError);
+    if (stageError) {
+        error = "Could not stage the Workshop map for install: " + stageError.message();
         return false;
     }
 
@@ -976,24 +1090,101 @@ bool InstallMap(const std::string& mapId, const std::filesystem::path& cooked,
             return false;
         }
     }
-    if(progress)progress("Installing map...");
+    if (progress) progress("Installing map...");
     std::vector<std::filesystem::path> added;
-    for(const auto& dependency:dependencies){
-        if(!FindInsensitive(cooked,dependency.filename().string()).empty())continue;
-        const auto live=cooked/dependency.filename();
+    for (const auto& dependency : dependencies) {
+        if (!std::filesystem::is_regular_file(dependency)) continue;
+        if (!FindInsensitive(cooked, dependency.filename().string()).empty()) continue;
+        const auto live = cooked / dependency.filename();
         std::error_code ec;
-        std::filesystem::copy_file(dependency,live,std::filesystem::copy_options::none,ec);
-        if(ec){
-            for(const auto& path:added){std::error_code ignored;std::filesystem::remove(path,ignored);}
-            error="Could not install the map's supporting package: "+ec.message();return false;
+        std::filesystem::copy_file(dependency, live, std::filesystem::copy_options::none, ec);
+        if (ec) {
+            for (const auto& path : added) {
+                std::error_code ignored;
+                std::filesystem::remove(path, ignored);
+            }
+            error = "Could not install the map's supporting package: " + ec.message();
+            return false;
         }
         added.push_back(live);
     }
-    if(!MoveFileExW(mapPath.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){
-        for(const auto& path:added){std::error_code ignored;std::filesystem::remove(path,ignored);}
-        error=WindowsError("RocketSwap could not replace the selected arena");return false;
+    if (!MoveFileExW(mapPath.c_str(), target.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD lastErr = GetLastError();
+        for (const auto& path : added) {
+            std::error_code ignored;
+            std::filesystem::remove(path, ignored);
+        }
+        SetLastError(lastErr);
+        error = WindowsError("RocketSwap could not replace the selected arena");
+        return false;
+    }
+    if (receipt) {
+        receipt->installedSha256 = rs::update::Sha256FileHex(target);
+        for (const auto& path : added) {
+            std::string utf8 = PathToUtf8(path.filename());
+            if (!utf8.empty()) receipt->addedDependencies.push_back(std::move(utf8));
+        }
     }
     return true;
+}
+
+bool InstallMap(const std::string& mapId, const std::filesystem::path& cooked,
+                const std::string& arena, std::string& error,
+                const std::function<void(const std::string&)>& progress,
+                const MapCommitHook& beforeCommit,
+                InstalledMapReceipt* receipt) {
+    if (receipt) *receipt = InstalledMapReceipt{};
+    error.clear();
+    if (!IsValidMapId(mapId)) {
+        error = "This map does not have a valid BakkesPlugins download ID.";
+        return false;
+    }
+    if (!IsValidArenaName(arena)) {
+        error = "Choose a valid Labs replacement arena.";
+        return false;
+    }
+    if (RocketLeagueRunning()) {
+        error = "Close Rocket League before installing a Workshop map.";
+        return false;
+    }
+    const std::filesystem::path target = cooked / std::filesystem::u8path(arena);
+    if (!std::filesystem::is_regular_file(target)) {
+        error = "The selected replacement arena was not found.";
+        return false;
+    }
+
+    wchar_t tempFolder[MAX_PATH]{};
+    if (!GetTempPathW(MAX_PATH, tempFolder)) {
+        error = "Windows did not provide a temporary download folder.";
+        return false;
+    }
+    wchar_t stageTempName[MAX_PATH]{};
+    if (!GetTempFileNameW(tempFolder, L"RSS", 0, stageTempName)) {
+        error = "RocketSwap could not create a temporary Workshop staging folder.";
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::remove(stageTempName, ec);
+    const std::filesystem::path stageDir = std::filesystem::path(stageTempName).wstring() + L".dir";
+    struct StageCleanup {
+        std::filesystem::path dir;
+        ~StageCleanup() {
+            std::error_code ignored;
+            std::filesystem::remove_all(dir, ignored);
+        }
+    } stageCleanup{stageDir};
+
+    StagedMapPackage staged;
+    if (!StageMapPackage(mapId, cooked, stageDir, staged, error, progress)) return false;
+
+    // Match the old C# workflow's second safety check: the game may have been
+    // started while a large map was downloading.
+    if (RocketLeagueRunning()) {
+        error = "Rocket League started while the Workshop map was downloading. Close it and try again.";
+        return false;
+    }
+    return CommitStagedMap(staged.mapFile, staged.dependencies, cooked, arena, error, progress,
+                           beforeCommit, receipt);
 }
 
 }  // namespace rs::backend::workshop
