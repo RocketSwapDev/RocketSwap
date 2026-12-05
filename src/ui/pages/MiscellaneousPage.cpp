@@ -1,6 +1,7 @@
 #include "ui/pages/MiscellaneousPage.h"
 #include "backend/ArenaColors.h"
 #include "backend/Appearance.h"
+#include "backend/AerialTrainer.h"
 #include "backend/LobbyBackgrounds.h"
 #include "backend/MatchMap.h"
 #include "backend/NativeUnderglow.h"
@@ -118,11 +119,12 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         Tool{"Auto GG", "Automatically send 'gg' in chat when a match ends."},
         Tool{"Car Trim", "Customize your car trim/outline color or enable rainbow mode."},
         Tool{"Boost Colors", "Customize your boost color or enable rainbow mode."},
+        Tool{"Aerial Trainer", "Match approaching ghost cars mid-air in Freeplay."},
     };
     // Flat display order without section headers (index 5 / Underglow removed).
     static constexpr std::array order{
         0, 1, 20, 21, 3, 10, 12, 13, 14, 16,
-        2, 4, 6, 15, 17, 18, 19, 7, 8, 9, 11
+        2, 4, 6, 15, 22, 17, 18, 19, 7, 8, 9, 11
     };
     if (selectedTab_ == 5) selectedTab_ = 0;
     area.Max.y = content.Max.y - m.pagePadY;
@@ -195,6 +197,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 19) DrawAutoGG(area, context);
     else if (selectedTab_ == 20) DrawCarTrim(area, context);
     else if (selectedTab_ == 21) DrawBoostColors(area, context);
+    else if (selectedTab_ == 22) DrawAerialTrainer(area, context);
 
 }
 
@@ -451,6 +454,58 @@ void MiscellaneousPage::DrawDemoSmoke(const ImRect& content, PageContext&) {
 
     ReserveTo(area.Min.y + PageBottomPadding());
     EndScrollArea();
+}
+
+void MiscellaneousPage::DrawAerialTrainer(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##aerialTrainer", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto config = backend::LoadAerialTrainer();
+    auto save = [&] {
+        std::string error;
+        if (!backend::SaveAerialTrainer(config, error)) PushToast(ToastTone::Error, "Aerial Trainer", error.c_str());
+        else PushToast(ToastTone::Success, "Aerial Trainer", "Saved. Applies the next time you launch through RocketSwap.");
+    };
+    const char* enabledHelp = "In Freeplay your car is held mid-air at the centre. Turn it to match each ghost car before it reaches you.";
+    const char* difficultyHelp = "Easy 3.0 s and 70% to hit, Medium 2.2 s and 78%, Hard 1.6 s and 85%.";
+    const char* bodyHelp = "The car model used for the ghost.";
+    const char* hitboxHelp = "Draw hitbox outlines around the ghost and your car.";
+    const float controlWidth = std::min(m.x6l * 4.0f, area.GetWidth() * 0.45f);
+    const auto rowHeight = [&](const char* help, float control) {
+        return ListRowHeight(help, area.GetWidth() - m.xl * 2.0f - control - m.x3l);
+    };
+    const float toggleWidth = ToggleSize().x;
+    const ImRect panel = TakeTop(area, rowHeight(enabledHelp, toggleWidth) + rowHeight(difficultyHelp, controlWidth) +
+                                           rowHeight(bodyHelp, controlWidth) + rowHeight(hitboxHelp, toggleWidth) + m.md * 2.0f);
+    Surface(panel);
+    ImRect body = Inset(panel, 0.0f, m.md);
+    const auto rowControl = [&](const char* label, const char* help, float width, float height) {
+        const ImRect row = TakeTop(body, rowHeight(help, width));
+        if (row.Min.y > panel.Min.y + m.md) RowDivider(row, m.xl);
+        return ListRow(row, label, help, width, false, height);
+    };
+    if (Toggle("##aerialEnabled", rowControl("Enable Aerial Trainer", enabledHelp, toggleWidth, ToggleSize().y), config.enabled))
+        save();
+    int difficulty = config.difficulty == "easy" ? 0 : config.difficulty == "medium" ? 1 : 2;
+    if (Dropdown("##aerialDifficulty", rowControl("Difficulty", difficultyHelp, controlWidth, DropdownHeight()),
+                 {"Easy", "Medium", "Hard"}, difficulty)) {
+        config.difficulty = difficulty == 0 ? "easy" : difficulty == 1 ? "medium" : "hard";
+        save();
+    }
+    int ghostBody = config.ghostBody == "fennec" ? 1 : config.ghostBody == "dominus" ? 2 : 0;
+    if (Dropdown("##aerialBody", rowControl("Ghost Car", bodyHelp, controlWidth, DropdownHeight()),
+                 {"Octane", "Fennec", "Dominus"}, ghostBody)) {
+        config.ghostBody = ghostBody == 1 ? "fennec" : ghostBody == 2 ? "dominus" : "octane";
+        save();
+    }
+    if (Toggle("##aerialHitboxes", rowControl("Show Hitboxes", hitboxHelp, toggleWidth, ToggleSize().y), config.hitboxes))
+        save();
+    SkipTop(area, m.md);
+    const ImRect credit = TakeTop(area, std::round(20.f * theme::Active().scale()));
+    draw::TextIn(ImGui::GetWindowDrawList(), type::Role::Caption, Inset(credit, m.xl, 0.0f), theme::C().textSecondary,
+                 "Concept by TKO.");
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
 }
 
 void MiscellaneousPage::DrawInstantSuite(const ImRect& content, PageContext&) {

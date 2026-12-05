@@ -31,6 +31,7 @@ protected:
     void DrawCarTrim(const ImRect& content, PageContext& context);
     void DrawBoostColors(const ImRect& content, PageContext& context);
     void DrawInstantSuite(const ImRect& content, PageContext& context);
+    void DrawAerialTrainer(const ImRect& content, PageContext& context);
     void DrawWheelCamber(const ImRect& content, PageContext& context);
     void DrawMatchMap(const ImRect& content, PageContext& context);
     void DrawInputOverlay(const ImRect& content, PageContext& context);
