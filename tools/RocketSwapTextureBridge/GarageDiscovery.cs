@@ -45,6 +45,12 @@ internal static class GarageDiscovery
         string stem=Path.GetFileNameWithoutExtension(package).Replace("_SF","",StringComparison.OrdinalIgnoreCase);
         string? mesh=meshes.FirstOrDefault(n=>n.Equals(stem+"_SK",StringComparison.OrdinalIgnoreCase));
         mesh ??= meshes.Length==1?meshes[0]:null;
+        // Transforming / tiered bodies ship several meshes: prefer the drivable car,
+        // then the base tier, then the final asset.
+        mesh ??= meshes.FirstOrDefault(n=>n.EndsWith("_car_SK",StringComparison.OrdinalIgnoreCase))
+              ?? meshes.FirstOrDefault(n=>n.Contains("tier1",StringComparison.OrdinalIgnoreCase))
+              ?? meshes.FirstOrDefault(n=>n.Contains("final",StringComparison.OrdinalIgnoreCase))
+              ?? meshes.FirstOrDefault(n=>n.EndsWith("_SK",StringComparison.OrdinalIgnoreCase)&&!n.Contains("MATID",StringComparison.OrdinalIgnoreCase));
         if(mesh==null)throw new InvalidDataException("This car needs a model mapping. [RS-G05]");
         string dump=Run(exporter,packages,"-dump","-noanim",package,mesh);
         var refs=Regex.Matches(dump,@"Materials\[(\d+)\] = Material(?:InstanceConstant|3)'([^']+)'");
@@ -59,22 +65,29 @@ internal static class GarageDiscovery
                 .GroupBy(m=>m.Groups[2].Value,StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g=>g.Key,g=>g.Last().Groups[1].Value,StringComparer.OrdinalIgnoreCase);
             string texture=parameters.GetValueOrDefault("Diffuse",parameters.GetValueOrDefault("BaseColor",""));
-            if(parameters.TryGetValue("Skin",out var skin)){
-                if(diffuse.Length>0 && diffuse!=texture)throw new InvalidDataException("This car needs multiple paint materials. [RS-G05]");
-                roles[slot]=1;diffuse=texture;mask=skin;
-            }else if(material.Contains("windshield",StringComparison.OrdinalIgnoreCase)||material.Contains("glass",StringComparison.OrdinalIgnoreCase))roles[slot]=4;
-            else if(material.Contains("trim",StringComparison.OrdinalIgnoreCase))roles[slot]=3;
-            else if(texture.Length>0){
-                if(chassis.Length>0 && chassis!=texture)throw new InvalidDataException("This car needs multiple chassis materials. [RS-G05]");
-                roles[slot]=0;chassis=texture;
-            }else throw new InvalidDataException("This car has an unsupported material. [RS-G05]");
+            // Older bodies name the paint mask "Skin"; newer ones use "BodyMasks".
+            string paintMask=parameters.GetValueOrDefault("Skin",parameters.GetValueOrDefault("BodyMasks",parameters.GetValueOrDefault("BodyMask","")));
+            var parent=Regex.Match(materialDump,@"Parent = Material(?:InstanceConstant|3)'([^']+)'");
+            string ident=(material+" "+(parent.Success?parent.Groups[1].Value:"")).ToLowerInvariant();
+            bool Has(params string[] words)=>words.Any(w=>ident.Contains(w));
+            if(paintMask.Length>0&&texture.Length>0){
+                // The first paintable section drives the editor; extra sections with
+                // their own artwork are shown as trim rather than rejecting the car.
+                if(diffuse.Length==0){roles[slot]=1;diffuse=texture;mask=paintMask;}
+                else roles[slot]=diffuse.Equals(texture,StringComparison.OrdinalIgnoreCase)?1:3;
+            }
+            else if(Has("windshield","glass","window","lens"))roles[slot]=4;
+            else if(texture.Length==0&&Has("decal","sticker","overlay"))roles[slot]=5;
+            else if(Has("trim","plastic","rubber","tire","tyre","grille","interior"))roles[slot]=3;
+            else if(texture.Length>0&&(chassis.Length==0||chassis.Equals(texture,StringComparison.OrdinalIgnoreCase))){roles[slot]=0;chassis=texture;}
+            else roles[slot]=3;
         }
-        if(diffuse.Length==0||mask.Length==0)throw new InvalidDataException("This car's paint materials are unavailable. [RS-G05]");
+        if(diffuse.Length==0||mask.Length==0)throw new InvalidDataException("This car has a fixed paint job in Rocket League, so it can't take a custom decal. [RS-G05]");
         if(chassis.Length==0)chassis=diffuse;
         return new(package,mesh,diffuse,chassis,mask,roles);
     }
 
-    internal static (string Package,string Texture) Decal(string catalogDir,int bodyId,int decalId,string exporter,string packages,string cooked)
+    internal static (string Package,string Texture,bool Diffuse) Decal(string catalogDir,int bodyId,int decalId,string exporter,string packages,string cooked)
     {
         using var bodies=JsonDocument.Parse(File.ReadAllText(Path.Combine(catalogDir,"bodies_catalog.json")));
         string bodyName=bodies.RootElement.GetProperty("bodies").EnumerateArray().First(b=>b.GetProperty("id").GetString()==bodyId.ToString()).GetProperty("name").GetString()!;
@@ -89,12 +102,46 @@ internal static class GarageDiscovery
                 if(Path.GetFileName(package)!=package)throw new InvalidDataException("Invalid decal package.");
                 string target=Path.Combine(packages,package),source=Path.Combine(cooked,package);
                 if(!File.Exists(target)||File.GetLastWriteTimeUtc(target)<File.GetLastWriteTimeUtc(source))DecalPatcher.PrepareGaragePackage(source,target);
-                var textures=Objects(Run(exporter,packages,"-list",package),"Texture2D")
-                    .Where(n=>n.EndsWith("_RGB",StringComparison.OrdinalIgnoreCase)||n.EndsWith("_RGBA",StringComparison.OrdinalIgnoreCase)).ToArray();
-                if(textures.Length!=1)throw new InvalidDataException("This decal needs a material mapping. [RS-G06]");
-                return(package,textures[0]);
+                return DecalTexture(exporter,packages,package,bodyName);
             }
         }
         throw new InvalidDataException("This decal is not compatible with this car. [RS-G04]");
+    }
+
+    // Reads the decal's own material to find which texture the game paints with.
+    // Mask decals (Skin / _RGB) tint with the editor colors; diffuse decals
+    // (esports and licensed designs) carry their final artwork.
+    static (string Package,string Texture,bool Diffuse) DecalTexture(string exporter,string packages,string package,string bodyName)
+    {
+        string listing=Run(exporter,packages,"-list",package);
+        string own=Path.GetFileNameWithoutExtension(package).Replace("_SF","",StringComparison.OrdinalIgnoreCase);
+        bool Owned(string path)=>path.StartsWith(own+".",StringComparison.OrdinalIgnoreCase)||path.StartsWith(own+"_SF.",StringComparison.OrdinalIgnoreCase);
+        string Leaf(string path)=>path.Split('.').Last();
+        string? mask=null,diffuse=null,paintedSkin=null;
+        foreach(string material in Objects(listing,"MaterialInstanceConstant")){
+            if(material.Contains("chassis",StringComparison.OrdinalIgnoreCase))continue;
+            string dump=Run(exporter,packages,"-dump","-noanim",package,material);
+            foreach(Match m in Regex.Matches(dump,@"ParameterValue = Texture2D'([^']+)'\s+ParameterName = (\w+)")){
+                string path=m.Groups[1].Value,name=m.Groups[2].Value;
+                if(!Owned(path))continue;
+                if(name.Contains("Diffuse_Skin",StringComparison.OrdinalIgnoreCase)&&!name.EndsWith("Mask",StringComparison.OrdinalIgnoreCase))paintedSkin??=Leaf(path);
+                else if(name.Equals("Skin",StringComparison.OrdinalIgnoreCase)||name.Equals("Decal",StringComparison.OrdinalIgnoreCase)||name.Equals("DecalMask",StringComparison.OrdinalIgnoreCase))mask??=Leaf(path);
+                else if(name.Equals("Diffuse",StringComparison.OrdinalIgnoreCase)||name.Equals("BaseColor",StringComparison.OrdinalIgnoreCase))diffuse??=Leaf(path);
+            }
+        }
+        if(paintedSkin!=null)return(package,paintedSkin,true);
+        if(mask!=null)return(package,mask,false);
+        if(diffuse!=null)return(package,diffuse,true);
+        // Materials that could not be read: fall back to the texture naming convention,
+        // preferring the one made for this body when a package carries several.
+        var textures=Objects(listing,"Texture2D").Where(n=>Regex.IsMatch(n,@"_(RGBA?\d*|Mask)$",RegexOptions.IgnoreCase)).ToArray();
+        string token=own.Split('_').Skip(1).FirstOrDefault()??"";
+        string? pick=textures.FirstOrDefault(n=>token.Length>0&&n.Contains(token,StringComparison.OrdinalIgnoreCase))??(textures.Length==1?textures[0]:null);
+        if(pick!=null)return(package,pick,false);
+        // Painted designs named like "Skin_Fennec_Complexity_Away_Diffuse".
+        string? painted=Objects(listing,"Texture2D").FirstOrDefault(n=>
+            Regex.IsMatch(n,@"^(skin|decal)_.*_(diffuse|d)$",RegexOptions.IgnoreCase));
+        if(painted!=null)return(package,painted,true);
+        throw new InvalidDataException("This decal uses a custom material Decal Studio can't preview yet. [RS-G06]");
     }
 }

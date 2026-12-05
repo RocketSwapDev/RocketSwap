@@ -642,6 +642,7 @@ void D3D11CarViewport::Render(ID3D11Device* device, ID3D11DeviceContext* context
     context->PSSetSamplers(0, 1, &sampler_);
 
     auto drawPart = [&](const GpuMeshPart& part, const backend::Mat4& world) {
+        if (part.role == 5) return;  // hidden: overlay slots with no texture of their own
         const backend::Mat4 wvp = backend::Mat4::Multiply(world, viewProj);
         ID3D11ShaderResourceView* srv = nullptr;
         float tint[4] = {1.0f, 1.0f, 1.0f, 1.0f};

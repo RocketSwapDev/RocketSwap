@@ -1,6 +1,7 @@
 # Unreleased
 
 - Added **Decal Studio**: native Direct3D 11 3D car viewport and synced 2D UV canvas to paint, fill, layer, and stamp PNG decals onto locally extracted Rocket League vehicles, then save packs directly to Custom Decals or export RocketSwap-compatible decal ZIPs and diffuse PNGs.
+- Decal Studio has a new layout: a tool rail, 3D, UV map and split views, and a collapsible inspector for tools, layers, car paint and export. You can import PNG or JPG images as their own layers and move, scale, rotate, flip, tint, blend and fade them. 212 of 219 cars and most stock decals now load, instead of only a handful.
 
 # RocketSwap v2.7.2
 

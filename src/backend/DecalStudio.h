@@ -47,6 +47,7 @@ struct PreparedCarAssets {
     std::filesystem::path maskTexture;
     std::filesystem::path wheelTexture;
     std::filesystem::path decalTexture;
+    bool decalIsDiffuse = false;  // finished artwork rather than a colour mask
     std::vector<int> materialRoles{0, 1};
     std::string warning;
 };
