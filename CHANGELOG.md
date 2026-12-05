@@ -1,5 +1,6 @@
 # Unreleased
 
+- Lobby and Match Map in Miscellaneous now show a picture of each map, so you can tell them apart without knowing the names.
 - Added **Decal Studio**: native Direct3D 11 3D car viewport and synced 2D UV canvas to paint, fill, layer, and stamp PNG decals onto locally extracted Rocket League vehicles, then save packs directly to Custom Decals or export RocketSwap-compatible decal ZIPs and diffuse PNGs.
 
 # RocketSwap v2.7.2
