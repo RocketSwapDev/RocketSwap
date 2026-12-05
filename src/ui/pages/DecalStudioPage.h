@@ -7,7 +7,9 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -33,7 +35,24 @@ private:
         Eyedropper = 5,
     };
 
+    // An imported picture. Image layers keep the source and its transform, so
+    // they stay movable and restylable; their pixels are re-rendered from this.
+    struct ImageSource {
+        std::shared_ptr<const backend::RgbaImage> image;
+        std::string file;
+        float u = 0.5f;
+        float v = 0.5f;
+        float scale = 0.25f;  // longer side as a fraction of the texture
+        float angleDeg = 0.0f;
+        bool flipX = false;
+        bool flipY = false;
+        float tint[3]{1.0f, 1.0f, 1.0f};
+        float tintAmount = 0.0f;
+    };
+
     struct PaintLayer {
+        bool isImage = false;
+        ImageSource image;
         std::string name;
         bool visible = true;
         float opacity = 1.0f;
@@ -42,7 +61,7 @@ private:
     };
 
     struct UndoEntry {
-        enum class Kind { Pixels, AddLayer, RemoveLayer };
+        enum class Kind { Pixels, AddLayer, RemoveLayer, ImageEdit };
         Kind kind = Kind::Pixels;
         int layerIndex = 0;
         int minX = 0;
@@ -54,6 +73,9 @@ private:
         PaintLayer removedLayer;
         int prevActiveLayer = 0;
         int nextActiveLayer = 0;
+        ImageSource imageBefore;
+        ImageSource imageAfter;
+        double time = 0.0;
     };
 
     struct LoadedCarBundle {
@@ -111,20 +133,40 @@ private:
                         int& ioDirtyMaxX, int& ioDirtyMaxY);
     void DabCircle(int layerIdx, float cx, float cy, float radiusPx,
                    uint8_t cr, uint8_t cg, uint8_t cb, float hardness, float opacity, bool erase);
-    void StampStickerAtUv(float u, float v, const PageContext& context);
-    void StampStickerSingle(float u, float v);
     void FloodFillAtUv(float u, float v, const PageContext& context);
     void PickColorAtUv(float u, float v);
 
-    void OpenStickerDialog();
+    // Image layers
+    void ImportImage();
+    void ReplaceActiveImage(const PageContext& context);
+    void CreateImageLayer(float u, float v, const PageContext& context);
+    void DuplicateActiveLayer(const PageContext& context);
+    void RenderImageLayer(int index);
+    void RefreshImageLayer(int index, const PageContext& context);
+    void EditImageLayer(int index, const std::function<void(ImageSource&)>& edit, const PageContext& context);
+    int HitImageLayer(float u, float v) const;
+    bool ActiveIsImage() const;
+    void ImagePress(float u, float v, const PageContext& context);
+    void ImageDrag(float u, float v, const PageContext& context);
+    bool PrepareLayerForPaint(bool erase);
+
+    // Shared pointer routing for the 3D view and the UV map.
+    void ToolPress(float u, float v, bool fromUv, const PageContext& context);
     void StartSaveToLibrary(const PageContext& context);
     void StartExportZip(const PageContext& context);
     void StartExportPng();
 
     void DrawHeader(ImRect& area, const PageContext& context);
-    void DrawLeftPanel(const ImRect& bounds, const PageContext& context);
+    void DrawToolRail(const ImRect& bounds, const PageContext& context);
     void DrawViewportPanel(const ImRect& bounds, const PageContext& context);
-    void DrawRightPanel(const ImRect& bounds, const PageContext& context);
+    void Draw3DView(const ImRect& bounds, const PageContext& context);
+    void DrawUvView(const ImRect& bounds, const PageContext& context);
+    void DrawInspector(const ImRect& bounds, const PageContext& context);
+    void DrawToolSection(ImRect& area, float width, const PageContext& context);
+    void DrawImageSection(ImRect& area, float width, const PageContext& context);
+    void DrawLayersSection(ImRect& area, float width, const PageContext& context);
+    void DrawPaintSection(ImRect& area, float width, const PageContext& context);
+    void DrawExportSection(ImRect& area, float width, const PageContext& context);
 
     // Catalog & extraction state
     bool initialized_ = false;
@@ -149,6 +191,7 @@ private:
     backend::RgbaImage maskTex_;
     backend::RgbaImage wheelTex_;
     backend::RgbaImage decalTex_;
+    bool decalIsDiffuse_ = false;
 
     // Composited paint buffer
     int texSize_ = 1024;
@@ -206,11 +249,24 @@ private:
     float brushOpacity_ = 1.0f;
     bool maskToBody_ = true;
 
-    // Sticker tool
-    backend::RgbaImage stickerImage_;
-    std::string stickerName_;
-    float stickerScale_ = 0.18f;
-    float stickerAngleDeg_ = 0.0f;
+    // Image tool
+    std::shared_ptr<const backend::RgbaImage> pendingImage_;  // imported, waiting for a click
+    std::string pendingImageName_;
+    bool imageDragging_ = false;
+    float dragOffU_ = 0.0f;
+    float dragOffV_ = 0.0f;
+
+    // Layout
+    int viewMode_ = 0;  // 0 = 3D, 1 = UV map, 2 = split
+    float uvZoom_ = 1.0f;
+    float uvPanX_ = 0.0f;  // in units of the fitted map size
+    float uvPanY_ = 0.0f;
+    bool uvPanning_ = false;
+    bool secTool_ = true;
+    bool secLayers_ = true;
+    bool secPaint_ = false;
+    bool secExport_ = false;
+    int paintColorEdit_ = -1;  // 0 = primary, 1 = accent
 
     // Metadata
     std::string decalName_ = "Custom Decal";

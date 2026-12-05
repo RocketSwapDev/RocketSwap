@@ -64,30 +64,58 @@ internal static class GarageExport
         string model=Export(body.Item1,body.Item2,"SkeletalMesh3");
         string wheels=Export(wheel.Item1,wheel.Item2,"StaticMesh3");
         string Image(string name)=>Path.Combine(textures,name+".png");
+        // The in-house decoder only reads square textures streamed from .tfc caches.
+        // Anything stored inline (or non-square) is exported through UE Viewer instead.
+        void ViaExporter(string package,params string[] names)
+        {
+            foreach(string name in names.Where(n=>n.Length>0&&!File.Exists(Image(n)))){
+                if(!File.Exists(Path.Combine(packages,package)))continue;
+                string tmp=Path.Combine(textures,"_export_"+Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tmp);
+                try{
+                    var start=new ProcessStartInfo(exporter){UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,RedirectStandardError=true,WorkingDirectory=root};
+                    foreach(string arg in new[]{"-export","-png","-game=rocketleague","-path="+packages,"-out="+tmp,package,name})start.ArgumentList.Add(arg);
+                    using var process=Process.Start(start);
+                    if(process==null)continue;
+                    var so=process.StandardOutput.ReadToEndAsync();var se=process.StandardError.ReadToEndAsync();
+                    if(!process.WaitForExit(45000)){process.Kill(true);continue;}
+                    Task.WaitAll(so,se);
+                    string? found=Directory.EnumerateFiles(tmp,"*.png",SearchOption.AllDirectories)
+                        .FirstOrDefault(f=>Path.GetFileNameWithoutExtension(f).Equals(name,StringComparison.OrdinalIgnoreCase));
+                    if(found!=null)File.Copy(found,Image(name),true);
+                }finally{try{Directory.Delete(tmp,true);}catch(IOException){}catch(UnauthorizedAccessException){}}
+            }
+        }
         if(!File.Exists(Image(body.Item4)) || !File.Exists(Image(body.Item5)))
             DecalPatcher.ExportGarageTextures(Path.Combine(cooked,body.Item3),cooked,textures,new[]{body.Item4,body.Item5});
         if(!File.Exists(Image(body.Item4)) || !File.Exists(Image(body.Item5)))
             DecalPatcher.ExportGarageTextures(Path.Combine(cooked,"Startup.upk"),cooked,textures,new[]{body.Item4,body.Item5});
         if(!File.Exists(Image(wheel.Item3)))DecalPatcher.ExportGarageTextures(Path.Combine(cooked,wheel.Item1),cooked,textures,new[]{wheel.Item3});
+        ViaExporter(body.Item3,body.Item4,body.Item5);
+        ViaExporter("Startup.upk",body.Item4,body.Item5);
+        ViaExporter(wheel.Item1,wheel.Item3);
         foreach(string name in new[]{body.Item4,body.Item5,wheel.Item3})
             if(!File.Exists(Image(name)))throw new IOException("A car texture could not be prepared. [RS-G02]");
-        string decalTexture="";
+        string decalTexture="";bool decalDiffuse=false;
         if(!File.Exists(Image(bodyMaskName)))
             DecalPatcher.ExportGarageTextures(Path.Combine(cooked,body.Item3),cooked,textures,new[]{bodyMaskName});
         if(!File.Exists(Image(bodyMaskName)))
             DecalPatcher.ExportGarageTextures(Path.Combine(cooked,"Startup.upk"),cooked,textures,new[]{bodyMaskName});
+        ViaExporter(body.Item3,bodyMaskName);
+        ViaExporter("Startup.upk",bodyMaskName);
         if(!File.Exists(Image(bodyMaskName)))throw new IOException("Body color mask unavailable. [RS-G02]");
         if(decalId!=0)
         {
             var skin=GarageDiscovery.Decal(catalogDir,bodyId,decalId,exporter,packages,cooked);
             string name=skin.Texture;
             if(!File.Exists(Image(name)))DecalPatcher.ExportGarageTextures(Path.Combine(cooked,skin.Package),cooked,textures,new[]{name});
+            ViaExporter(skin.Package,name);
             if(!File.Exists(Image(name)))throw new IOException("Decal texture unavailable. [RS-G02]");
-            decalTexture=Image(name);
+            decalTexture=Image(name);decalDiffuse=skin.Diffuse;
         }
-        // Renderer roles: chassis=0, paint=1, wheel=2, trim=3, glass=4.
+        // Renderer roles: chassis=0, paint=1, wheel=2, trim=3, glass=4, hidden=5.
         // Dominus uses four sections; Octane and Fennec use chassis then paint.
         bool partPaintSupported=bodyId==23||bodyId==403||bodyId==4284;
-        return new {success=true,model,wheels,materialRoles,partPaintSupported,chassisTexture=Image(body.Item4),bodyTexture=Image(body.Item5),bodyMaskTexture=Image(bodyMaskName),wheelTexture=Image(wheel.Item3),decalTexture,message="Car prepared."};
+        return new {success=true,model,wheels,materialRoles,partPaintSupported,chassisTexture=Image(body.Item4),bodyTexture=Image(body.Item5),bodyMaskTexture=Image(bodyMaskName),wheelTexture=Image(wheel.Item3),decalTexture,decalDiffuse,message="Car prepared."};
     }
 }
