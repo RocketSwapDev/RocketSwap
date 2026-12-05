@@ -264,6 +264,10 @@ def restore(state, token=None, game=None):
     if records.get('kind') == 'matchMap':
         import match_map
         return match_map.restore(state, token, game=game)
+    if records.get('kind') == 'aerialTrainer':
+        import aerial_trainer
+        aerial_trainer.restore(state, token)
+        return
     if token is not None and records.get('token')!=token: return
     cooked=Path(records['cooked']).resolve()
     if cooked.name.lower()!='cookedpcconsole' or cooked.parent.name.lower()!='tagame':
@@ -579,6 +583,7 @@ def main():
     parser.add_argument('--wheel-trim',action='store_true')
     parser.add_argument('--appearance',action='store_true')
     parser.add_argument('--match-map',action='store_true')
+    parser.add_argument('--aerial-trainer',action='store_true')
     parser.add_argument('--import-car',type=Path)
     parser.add_argument('--developer-titles',action='store_true')
     parser.add_argument('--live-lobby',action='store_true')
@@ -609,13 +614,16 @@ def main():
             message = 'Imported '+str(len(cars))+' custom car model(s).'
         elif args.restore:
             retired=restore_coordinated(args.state,game=args.game)
-            message='Original match maps restored.' if args.match_map else 'Original wheel materials restored.' if args.wheel_trim else 'Original car files restored.' if args.custom_cars else 'Original inventory files restored.' if args.inventory else 'Original ping files restored.' if args.ping else 'Original underglow files restored.' if args.underglow else 'Original profile pictures restored.'
+            message='Original match maps restored.' if args.match_map else 'Original freeplay files restored.' if args.aerial_trainer else 'Original wheel materials restored.' if args.wheel_trim else 'Original car files restored.' if args.custom_cars else 'Original inventory files restored.' if args.inventory else 'Original ping files restored.' if args.ping else 'Original underglow files restored.' if args.underglow else 'Original profile pictures restored.'
             if retired:
                 message+=(' The game folder from the earlier session no longer has '+', '.join(retired)+
                           ', so there was nothing to restore there. If the game looks wrong, verify its files in Epic or Steam.')
         elif args.match_map:
             import match_map
             message=match_map.prepare(args)
+        elif args.aerial_trainer:
+            import aerial_trainer
+            message=aerial_trainer.prepare(args)
         elif args.appearance:
             import appearance
             message=appearance.prepare(args)
