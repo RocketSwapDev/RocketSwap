@@ -195,11 +195,13 @@ def prepare(args):
             # If Match Map Override is enabled, isolate the 13 standard Soccar lobby arenas
             # behind zero-space NTFS hardlinks (rs_lobby_<arena>.upk) pointing to the untouched
             # stock .upk files BEFORE Match Map Override replaces the real *_P.upk files.
-            mm_cfg_path = state.parent / 'Profiles' / 'match-map.json'
+            # Map Merge replaces the same *_P.upk files, so it needs the same isolation.
             mm_enabled = False
-            if mm_cfg_path.is_file():
-                try: mm_enabled = bool(json.loads(mm_cfg_path.read_text(encoding='utf-8')).get('enabled', False))
-                except (OSError, ValueError): mm_enabled = False
+            for mm_cfg_name in ('match-map.json', 'map-merge.json'):
+                mm_cfg_path = state.parent / 'Profiles' / mm_cfg_name
+                if mm_cfg_path.is_file():
+                    try: mm_enabled = mm_enabled or bool(json.loads(mm_cfg_path.read_text(encoding='utf-8')).get('enabled', False))
+                    except (OSError, ValueError): pass
             if mm_enabled:
                 import shutil as _shutil
                 import rl_upk_editor as _editor

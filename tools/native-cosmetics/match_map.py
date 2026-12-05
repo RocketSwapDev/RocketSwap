@@ -797,8 +797,66 @@ def restore(state: Path, token: str | None = None, game: Path | None = None) -> 
                 'Restored match map failed verification: ' + name,
                 'recovery_verify', name, actual_live, session='NativeMatchMap')
 
+    for name, applied in sorted(records.get('created', {}).items()):
+        # Files Map Merge added (they are not game files): remove them when
+        # they are still exactly what RocketSwap wrote.
+        live = cooked / name
+        if not live.is_file():
+            continue
+        current = avatar.digest(live)
+        if current != applied:
+            raise avatar.RecoveryError(
+                'A Map Merge file changed outside RocketSwap while active: ' + name,
+                'recovery_check', name, current, session='NativeMatchMap', expected_sha256=applied)
+        avatar.closed()
+        live.unlink()
+
     journal.unlink(missing_ok=True)
     return retired
+
+
+def _merge_config(args) -> dict:
+    """Map Merge settings (Profiles/map-merge.json next to the Match Map ones)."""
+    if not args.config:
+        return {}
+    path = args.config.with_name('map-merge.json')
+    try:
+        config = json.loads(path.read_text(encoding='utf-8')) if path.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+    return config if isinstance(config, dict) and config.get('enabled', False) else {}
+
+
+def _valid_arena_name(name: str) -> bool:
+    return bool(name) and '/' not in name and '\\' not in name and '..' not in name and \
+        name.lower().endswith('_p.upk')
+
+
+def _prepare_merge(state: Path, cooked: Path, keys_file: Path, field_name: str, background_name: str):
+    """Build (or reuse) the merged field donor and the background sublevel."""
+    import map_merge
+    found = {entry.name.lower(): entry for entry in cooked.iterdir() if entry.is_file()}
+    field_path = found.get(field_name.lower())
+    background_path = found.get(background_name.lower())
+    if field_path is None or background_path is None:
+        raise ValueError('The arenas chosen for Map Merge were not found: ' + field_name + ', ' + background_name)
+    field_sha = avatar.digest(field_path)
+    background_sha = avatar.digest(background_path)
+    folder = state / 'merge-cache' / f'{field_sha[:16]}_{background_sha[:16]}_{map_merge.CACHE_VERSION}'
+    donor = folder / field_path.name
+    background = folder / (map_merge.BACKGROUND_PACKAGE + '.upk')
+    if not (donor.is_file() and background.is_file()):
+        shutil.rmtree(state / 'merge-cache', ignore_errors=True)
+        state.mkdir(parents=True, exist_ok=True)
+        work = Path(tempfile.mkdtemp(prefix='map-merge-build-', dir=state))
+        try:
+            map_merge.build(field_path, background_path, keys_file, work,
+                            work / 'out' / donor.name, work / 'out' / background.name)
+            folder.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(work / 'out', folder)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+    return donor, background
 
 
 def prepare(args) -> str:
@@ -808,12 +866,20 @@ def prepare(args) -> str:
     if (state / 'session.json').exists():
         avatar.restore_coordinated(state, game=args.game)
     config = json.loads(args.config.read_text(encoding='utf-8')) if args.config and args.config.exists() else {}
-    if not config.get('enabled', False):
+    merge = _merge_config(args)
+    if merge:
+        # Map Merge replaces the Match Map donor with a merged field package.
+        field_name = str(merge.get('field', '')).strip()
+        background_name = str(merge.get('background', '')).strip()
+        if not (_valid_arena_name(field_name) and _valid_arena_name(background_name)):
+            raise ValueError('Choose a valid field arena and background arena for Map Merge.')
+        donor_name = ''
+    elif not config.get('enabled', False):
         return 'Match map override is disabled.'
-    donor_name = str(config.get('donor', '')).strip()
-    if (not donor_name or '/' in donor_name or '\\' in donor_name or
-            '..' in donor_name or not donor_name.lower().endswith('_p.upk')):
-        raise ValueError('Choose a valid standard Soccar arena for Match Map Override.')
+    else:
+        donor_name = str(config.get('donor', '')).strip()
+        if not _valid_arena_name(donor_name):
+            raise ValueError('Choose a valid standard Soccar arena for Match Map Override.')
 
     cooked = args.game / 'TAGame' / 'CookedPCConsole'
     if not cooked.is_dir():
@@ -828,16 +894,19 @@ def prepare(args) -> str:
     for entry in sorted(cooked.iterdir(), key=lambda p: p.name.lower()):
         if not entry.is_file() or entry.is_symlink():
             continue
-        if entry.name.lower() == donor_name.lower():
+        if donor_name and entry.name.lower() == donor_name.lower():
             donor_path = entry
             continue
         if _is_candidate_map(entry.name):
             candidates.append(entry)
 
+    keys_file = args.keys if args.keys.is_file() else args.keys / 'keys.txt'
+    merge_background = None
+    if merge:
+        donor_path, merge_background = _prepare_merge(state, cooked, keys_file, field_name, background_name)
     if donor_path is None:
         raise ValueError(f'The selected arena package was not found: {donor_name}')
 
-    keys_file = args.keys if args.keys.is_file() else args.keys / 'keys.txt'
     provider = editor.DecryptionProvider(str(keys_file))
     donor_sha = avatar.digest(donor_path)
     (state / 'backups').mkdir(parents=True, exist_ok=True)
@@ -977,6 +1046,13 @@ def prepare(args) -> str:
         if not staged_files:
             raise ValueError('No compatible standard Soccar arenas were found to override.')
 
+        created: list[tuple[Path, Path, str]] = []
+        if merge_background is not None:
+            live = cooked / merge_background.name
+            stage_path = cooked / (merge_background.name + '.rs-map-' + uuid.uuid4().hex)
+            shutil.copyfile(merge_background, stage_path)
+            created.append((live, stage_path, avatar.digest(stage_path)))
+
         records: dict = {
             'kind': 'matchMap',
             'cooked': str(cooked.resolve()),
@@ -984,7 +1060,10 @@ def prepare(args) -> str:
             'token': uuid.uuid4().hex,
             'files': {live.name: {'original': orig_sha, 'applied': applied_sha}
                       for live, _stage, orig_sha, applied_sha in staged_files},
+            'created': {live.name: sha for live, _stage, sha in created},
         }
+        if merge:
+            records['merge'] = {'field': field_name, 'background': background_name}
 
         ready = state / ('ready-' + uuid.uuid4().hex)
         command = ([sys.executable] if getattr(sys, 'frozen', False) else
@@ -1011,8 +1090,12 @@ def prepare(args) -> str:
             avatar.closed()
             for live, stage_path, _orig_sha, _applied_sha in staged_files:
                 os.replace(stage_path, live)
+            for live, stage_path, _sha in created:
+                os.replace(stage_path, live)
         except Exception:
             for _live, stage_path, _orig_sha, _applied_sha in staged_files:
+                stage_path.unlink(missing_ok=True)
+            for _live, stage_path, _sha in created:
                 stage_path.unlink(missing_ok=True)
             avatar.restore_coordinated(state, game=args.game)
             raise
@@ -1025,9 +1108,14 @@ def prepare(args) -> str:
             skippedMaps=skipped_count,
             recompressedChunks=len(compressed_memo),
         )).encode('utf-8'))
+        if merge:
+            return (f'Map Merge prepared ({len(staged_files)} arenas -> {field_name} field, '
+                    f'{background_name} background).')
         return f'Match map override prepared ({len(staged_files)} arenas -> {donor_path.name}).'
     except Exception:
         for _live, stage_path, _orig_sha, _applied_sha in staged_files:
+            stage_path.unlink(missing_ok=True)
+        for _live, stage_path, _sha in locals().get('created', ()):
             stage_path.unlink(missing_ok=True)
         raise
     finally:

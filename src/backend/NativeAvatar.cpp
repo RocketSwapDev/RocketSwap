@@ -40,7 +40,7 @@ std::pair<bool, std::string> Run(const std::filesystem::path& game,
     if (restore && !std::filesystem::is_regular_file(journal)) return {true, ""};
     const auto config = matchMap ? Data() / L"Profiles/match-map.json" : ping ? Data() / L"PingControl/settings.json" : Config(underglow);
     if (!restore && matchMap) {
-        if (!LoadMatchMap().enabled) return {true, ""};
+        if (!LoadMatchMap().enabled && !LoadMapMerge().enabled) return {true, ""};
     }
     if (!restore && ping) {
         if (!std::filesystem::is_regular_file(config)) return {true, ""};
@@ -370,8 +370,54 @@ bool SaveMatchMap(const MatchMapSettings& settings, std::string& error) try {
         std::error_code ec; std::filesystem::remove(stage, ec);
         error = "Match map override settings could not be saved."; return false;
     }
+    // Map Merge uses the same arena files; only one of the two can be on.
+    if (settings.enabled) {
+        auto merge = LoadMapMerge();
+        if (merge.enabled) { merge.enabled = false; std::string ignored; SaveMapMerge(merge, ignored); }
+    }
     return true;
 } catch (...) { error = "Match map override settings could not be saved."; return false; }
+namespace {
+bool ValidArenaFile(const std::string& name) {
+    return !name.empty() && name.find('/') == std::string::npos && name.find('\\') == std::string::npos &&
+           name.find("..") == std::string::npos && LowerAscii(name).ends_with("_p.upk");
+}
+}
+MapMergeSettings LoadMapMerge() {
+    MapMergeSettings settings;
+    try {
+        const auto path = Data() / L"Profiles/map-merge.json";
+        if (!std::filesystem::exists(path)) return settings;
+        Json value; std::ifstream(path) >> value;
+        settings.enabled = value.value("enabled", false);
+        const std::string field = value.value("field", settings.field);
+        const std::string background = value.value("background", settings.background);
+        if (ValidArenaFile(field)) settings.field = field;
+        if (ValidArenaFile(background)) settings.background = background;
+    } catch (...) {}
+    return settings;
+}
+bool SaveMapMerge(const MapMergeSettings& settings, std::string& error) try {
+    if (!ValidArenaFile(settings.field) || !ValidArenaFile(settings.background)) {
+        error = "Choose a valid field arena and background arena."; return false;
+    }
+    const auto path = Data() / L"Profiles/map-merge.json";
+    std::filesystem::create_directories(path.parent_path());
+    const auto stage = path.parent_path() / L"map-merge.json.tmp";
+    std::ofstream stream(stage, std::ios::binary | std::ios::trunc);
+    stream << Json{{"version", 1}, {"enabled", settings.enabled}, {"field", settings.field},
+                   {"background", settings.background}}.dump(2);
+    stream.close();
+    if (!stream || !MoveFileExW(stage.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        std::error_code ec; std::filesystem::remove(stage, ec);
+        error = "Map Merge settings could not be saved."; return false;
+    }
+    if (settings.enabled) {
+        auto match = LoadMatchMap();
+        if (match.enabled) { match.enabled = false; std::string ignored; SaveMatchMap(match, ignored); }
+    }
+    return true;
+} catch (...) { error = "Map Merge settings could not be saved."; return false; }
 std::string MatchMapLabel(const std::string& donorFile) {
     const std::string want = LowerAscii(donorFile);
     for (const auto& item : kKnownMatchMaps) {
