@@ -90,6 +90,19 @@ enum class Icon {
     WindowClose,
 
     Heart,
+    Users,    // Fake Friends
+    Sticker,  // Decal Studio
+    Robot,    // RLBot
+    // Decal Studio tools
+    Undo,
+    Redo,
+    Eraser,
+    PaintBucket,
+    Eyedropper,
+    Orbit,
+    Image,
+    Layers,
+    EyeOff,
     COUNT_
 };
 

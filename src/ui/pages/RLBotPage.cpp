@@ -13,6 +13,9 @@
 #include "ui/components/Button.h"
 #include "ui/components/Checkbox.h"
 #include "ui/components/Dropdown.h"
+#include "ui/components/EmptyState.h"
+#include "ui/components/IconButton.h"
+#include "ui/components/SegmentedControl.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/SearchField.h"
@@ -42,13 +45,13 @@ namespace rs::ui {
 namespace {
 
 constexpr ImU32 kBlueAccent = IM_COL32(59, 158, 255, 255);
-constexpr ImU32 kBlueBg = IM_COL32(30, 74, 138, 42);
-constexpr ImU32 kBlueBgHot = IM_COL32(45, 118, 224, 78);
+constexpr ImU32 kBlueBg = IM_COL32(59, 158, 255, 12);
+constexpr ImU32 kBlueBgHot = IM_COL32(59, 158, 255, 40);
 constexpr ImU32 kBlueBorder = IM_COL32(59, 158, 255, 115);
 
 constexpr ImU32 kOrangeAccent = IM_COL32(255, 146, 56, 255);
-constexpr ImU32 kOrangeBg = IM_COL32(142, 70, 22, 42);
-constexpr ImU32 kOrangeBgHot = IM_COL32(230, 118, 34, 78);
+constexpr ImU32 kOrangeBg = IM_COL32(255, 146, 56, 10);
+constexpr ImU32 kOrangeBgHot = IM_COL32(255, 146, 56, 40);
 constexpr ImU32 kOrangeBorder = IM_COL32(255, 146, 56, 115);
 
 std::string PathToUtf8(const std::filesystem::path& p) {
@@ -185,14 +188,14 @@ void DrawBotAvatar(ImDrawList* dl, const ImRect& box, PageContext& context,
     if (kind == backend::RLBotPlayerKind::Human) {
         dl->AddRectFilled(box.Min, box.Max, IM_COL32(24, 199, 192, 48), rounding);
         draw::RectOutline(dl, box, IM_COL32(24, 199, 192, 160), rounding, 1.2f);
-        icons::Draw(dl, icons::Icon::User, box.GetCenter(), box.GetHeight() * 0.56f, IM_COL32(125, 240, 232, 255));
+        icons::DrawCentered(dl, icons::Icon::User, box.GetCenter(), box.GetHeight() * 0.5f, IM_COL32(125, 240, 232, 255));
         return;
     }
 
     if (kind == backend::RLBotPlayerKind::PsyonixBot) {
         dl->AddRectFilled(box.Min, box.Max, IM_COL32(139, 92, 246, 52), rounding);
         draw::RectOutline(dl, box, IM_COL32(167, 139, 250, 160), rounding, 1.2f);
-        icons::Draw(dl, icons::Icon::Star, box.GetCenter(), box.GetHeight() * 0.56f, IM_COL32(196, 181, 253, 255));
+        icons::DrawCentered(dl, icons::Icon::Star, box.GetCenter(), box.GetHeight() * 0.5f, IM_COL32(196, 181, 253, 255));
         return;
     }
 
@@ -557,16 +560,15 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     BadgeOptions engBadge;
     engBadge.dot = true;
     engBadge.tone = serverRunning ? BadgeTone::Success : (serverInstalled_ ? BadgeTone::Accent : BadgeTone::Warning);
-    const char* engText = serverRunning ? "RLBot Live" : (serverInstalled_ ? "Engine v5.0.1 Ready" : "Engine Missing");
+    const char* engText = serverRunning ? "RLBot running" : (serverInstalled_ ? "Engine v5.0.1 ready" : "Engine not installed");
     const float w1 = BadgeWidth(engText, engBadge);
     StatusBadgeIn(ImRect(sbRow.Min.x, sbRow.Min.y, sbRow.Min.x + w1, sbRow.Max.y), engText, engBadge);
 
-    BadgeOptions botBadge;
-    botBadge.tone = bots_.empty() ? BadgeTone::Neutral : BadgeTone::Info;
+    const float divX = std::round(sbRow.Min.x + w1 + m.lg);
+    draw::VDivider(dl, divX, sbRow.GetCenter().y - 7.0f * scale, sbRow.GetCenter().y + 7.0f * scale, c.borderSubtle);
     const std::string botText = std::to_string(bots_.size()) + (bots_.size() == 1 ? " community bot" : " community bots");
-    const float w2 = BadgeWidth(botText.c_str(), botBadge);
-    StatusBadgeIn(ImRect(sbRow.Min.x + w1 + m.sm, sbRow.Min.y, sbRow.Min.x + w1 + m.sm + w2, sbRow.Max.y),
-                  botText.c_str(), botBadge);
+    draw::TextIn(dl, type::Role::Badge, ImRect(divX + m.lg, sbRow.Min.y, sbRow.Max.x, sbRow.Max.y),
+                 c.textSecondary, botText.c_str(), draw::Align::Left);
 
     float rx = sbRow.Max.x;
     auto rightAction = [&](const char* id, const char* lbl, ButtonVariant var, icons::Icon ic, bool dis) -> bool {
@@ -626,17 +628,21 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     const int blueCount = static_cast<int>(std::count_if(roster_.begin(), roster_.end(),
                                                          [](const auto& s) { return s.team == 0; }));
     const int orangeCount = static_cast<int>(roster_.size()) - blueCount;
-    const float slotH = 50.0f * scale;
-    const int maxRows = std::max(2, std::max(blueCount, orangeCount));
-    const float teamCardH = m.xl * 2 + type::LineHeight(type::Role::SectionTitle) + m.md +
-                            static_cast<float>(maxRows) * (slotH + m.xs) + 34.0f * scale;
-    const float vsColW = 78.0f * scale;
-    const float teamColW = (area.GetWidth() - vsColW - m.md * 2) * 0.5f;
+    // Each team lists its players followed by one drop slot, so the panels grow
+    // with the roster instead of reserving empty rows.
+    const float slotH = 52.0f * scale;
+    const float slotGap = m.sm;
+    const float teamHeaderH = type::LineHeight(type::Role::CardTitle);
+    const int maxRows = std::max(blueCount, orangeCount) + 1;
+    const float teamCardH = m.xl * 2 + teamHeaderH + m.lg +
+                            static_cast<float>(maxRows) * slotH + static_cast<float>(maxRows - 1) * slotGap;
+    const float vsColW = 56.0f * scale;
+    const float teamColW = (area.GetWidth() - vsColW - m.lg * 2) * 0.5f;
 
     ImRect arenaRow = TakeTop(area, teamCardH);
     ImRect blueZone(arenaRow.Min.x, arenaRow.Min.y, arenaRow.Min.x + teamColW, arenaRow.Max.y);
-    ImRect vsZone(blueZone.Max.x + m.md, arenaRow.Min.y, blueZone.Max.x + m.md + vsColW, arenaRow.Max.y);
-    ImRect orangeZone(vsZone.Max.x + m.md, arenaRow.Min.y, arenaRow.Max.x, arenaRow.Max.y);
+    ImRect vsZone(blueZone.Max.x + m.lg, arenaRow.Min.y, blueZone.Max.x + m.lg + vsColW, arenaRow.Max.y);
+    ImRect orangeZone(vsZone.Max.x + m.lg, arenaRow.Min.y, arenaRow.Max.x, arenaRow.Max.y);
 
     // Sticky top drop dock when dragging a bot while scrolled past the team arena
     const bool arenaScrolledOff = drag_.dragging && arenaRow.Max.y < content.Min.y + 72.0f * scale;
@@ -652,20 +658,33 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     int removeRosterIdx = -1;
     auto drawTeamPanel = [&](const ImRect& zone, int team, const char* title, int count,
                              ImU32 accent, ImU32 bgTint, ImU32 bgHot, ImU32 borderTint, bool hoveredDrop) {
-        Surface(zone, SurfaceLevel::Raised, m.radiusXl);
-        dl->AddRectFilled(zone.Min, zone.Max, hoveredDrop ? bgHot : bgTint, m.radiusXl);
-        // Top colored team accent strip
-        dl->AddRectFilled(zone.Min, ImVec2(zone.Max.x, zone.Min.y + 3.5f * scale), accent, m.radiusXl, ImDrawFlags_RoundCornersTop);
+        Surface(zone, SurfaceLevel::Raised, m.radiusLg);
+        dl->AddRectFilled(zone.Min, zone.Max, hoveredDrop ? bgHot : bgTint, m.radiusLg);
         draw::RectOutline(dl, zone,
                           hoveredDrop ? accent : (drag_.dragging ? borderTint : c.borderSubtle),
-                          m.radiusXl, hoveredDrop ? 2.5f : 1.0f);
+                          m.radiusLg, hoveredDrop ? 2.0f : 1.0f);
+        // Team colour along the top edge, following the panel's rounded corners
+        // (a filled strip shorter than the corner radius distorts the corners).
+        {
+            const float stroke = 2.0f * scale;
+            const float r = m.radiusLg;
+            const float inset = stroke * 0.5f;
+            const float pr = r - inset;
+            dl->PathClear();
+            dl->PathArcTo(ImVec2(zone.Min.x + r, zone.Min.y + r), pr, IM_PI, IM_PI * 1.5f, 10);
+            dl->PathArcTo(ImVec2(zone.Max.x - r, zone.Min.y + r), pr, IM_PI * 1.5f, IM_PI * 2.0f, 10);
+            dl->PathStroke(accent, stroke);
+        }
 
         ImRect inner = Inset(zone, m.xl);
-        ImRect hdr = TakeTop(inner, type::LineHeight(type::Role::SectionTitle));
-        draw::TextIn(dl, type::Role::SectionTitle, hdr, accent, title, draw::Align::Left);
-        const std::string cnt = std::to_string(count) + (count == 1 ? " player" : " players");
-        draw::TextIn(dl, type::Role::Caption, hdr, c.textSecondary, cnt.c_str(), draw::Align::Right);
-        SkipTop(inner, m.md);
+        ImRect hdr = TakeTop(inner, teamHeaderH);
+        const float dotR = 4.0f * scale;
+        dl->AddCircleFilled(ImVec2(hdr.Min.x + dotR, hdr.GetCenter().y), dotR, accent, 16);
+        draw::TextIn(dl, type::Role::CardTitle, ImRect(hdr.Min.x + dotR * 2 + m.sm, hdr.Min.y, hdr.Max.x, hdr.Max.y),
+                     c.textPrimary, title, draw::Align::Left);
+        const std::string cnt = count == 0 ? "Empty" : std::to_string(count) + (count == 1 ? " player" : " players");
+        draw::TextIn(dl, type::Role::Caption, hdr, c.textTertiary, cnt.c_str(), draw::Align::Right);
+        SkipTop(inner, m.lg);
 
         for (int i = 0; i < static_cast<int>(roster_.size()); ++i) {
             const auto& slot = roster_[static_cast<size_t>(i)];
@@ -673,10 +692,9 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
             ImRect row = TakeTop(inner, slotH);
             const bool beingDragged = drag_.dragging && drag_.fromRosterIndex == i;
 
-            // Invisible interactive grab target (excluding the remove button on the right)
-            const float rmSize = 26.0f * scale;
-            ImRect rmBox(row.Max.x - rmSize - m.sm, row.GetCenter().y - rmSize * 0.5f,
-                         row.Max.x - m.sm, row.GetCenter().y + rmSize * 0.5f);
+            const float rmSize = IconButtonSize(ButtonSize::Small);
+            ImRect rmBox(row.Max.x - rmSize - m.md, row.GetCenter().y - rmSize * 0.5f,
+                         row.Max.x - m.md, row.GetCenter().y + rmSize * 0.5f);
             ImRect grabBox(row.Min.x, row.Min.y, rmBox.Min.x - m.xs, row.Max.y);
 
             const bool grabHover = !drag_.dragging && grabBox.Contains(mouse) && ImGui::IsWindowHovered(ImGuiHoveredFlags_None);
@@ -690,80 +708,92 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
             if (grabHover) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
 
             dl->AddRectFilled(row.Min, row.Max,
-                              beingDragged ? IM_COL32(255, 255, 255, 10) : (grabHover ? c.surfaceHover : c.surface),
+                              beingDragged ? IM_COL32(255, 255, 255, 8) : (grabHover ? c.surfaceHover : c.surface),
                               m.radiusMd);
-            draw::RectOutline(dl, row,
-                              beingDragged ? accent : (grabHover ? borderTint : c.borderSubtle),
+            draw::RectOutline(dl, row, beingDragged ? accent : (grabHover ? borderTint : c.borderSubtle),
                               m.radiusMd, 1.0f);
 
-            // Bot avatar icon
-            const float avSize = 34.0f * scale;
-            ImRect avBox(row.Min.x + m.sm, row.GetCenter().y - avSize * 0.5f,
-                         row.Min.x + m.sm + avSize, row.GetCenter().y + avSize * 0.5f);
+            const float avSize = 36.0f * scale;
+            ImRect avBox(row.Min.x + m.md, row.GetCenter().y - avSize * 0.5f,
+                         row.Min.x + m.md + avSize, row.GetCenter().y + avSize * 0.5f);
             DrawBotAvatar(dl, avBox, context, slot.kind, slot.name, slot.logoPath, 8.0f * scale);
 
-            // Name + subtitle
-            ImRect textR(avBox.Max.x + m.md, row.Min.y + 6.0f * scale, rmBox.Min.x - m.sm, row.Max.y - 6.0f * scale);
-            const float th = type::LineHeight(type::Role::BodyStrong);
-            draw::TextIn(dl, type::Role::BodyStrong, ImRect(textR.Min.x, textR.Min.y, textR.Max.x, textR.Min.y + th),
-                         beingDragged ? c.textTertiary : c.textPrimary, slot.name.c_str(), draw::Align::Left);
-            const std::string sub = !slot.developer.empty() ? slot.developer :
-                                    (slot.kind == backend::RLBotPlayerKind::Human ? "Local player" : "RLBot");
-            draw::TextIn(dl, type::Role::Caption, ImRect(textR.Min.x, textR.Min.y + th, textR.Max.x, textR.Max.y),
+            const float textX = avBox.Max.x + m.md;
+            const float textW = std::max(0.0f, rmBox.Min.x - m.sm - textX);
+            const float nameH = type::LineHeight(type::Role::BodyStrong);
+            const float subH = type::LineHeight(type::Role::Caption);
+            const float ty = row.GetCenter().y - (nameH + subH) * 0.5f;
+            const std::string name = draw::Truncate(type::Role::BodyStrong, slot.name.c_str(), textW);
+            draw::TextIn(dl, type::Role::BodyStrong, ImRect(textX, ty, textX + textW, ty + nameH),
+                         beingDragged ? c.textTertiary : c.textPrimary, name.c_str(), draw::Align::Left);
+            const std::string subRaw = !slot.developer.empty() ? "by " + slot.developer :
+                                       (slot.kind == backend::RLBotPlayerKind::Human ? "Local player" : "Psyonix bot");
+            const std::string sub = draw::Truncate(type::Role::Caption, subRaw.c_str(), textW);
+            draw::TextIn(dl, type::Role::Caption, ImRect(textX, ty + nameH, textX + textW, ty + nameH + subH),
                          c.textTertiary, sub.c_str(), draw::Align::Left);
 
-            // Remove button
-            ButtonOptions rmOpt;
-            rmOpt.variant = ButtonVariant::Ghost;
+            IconButtonOptions rmOpt;
             rmOpt.size = ButtonSize::Small;
-            if (Button(("##rmPlayer_" + std::to_string(i)).c_str(), rmBox, "x", rmOpt)) {
+            rmOpt.tooltip = "Remove";
+            if (IconButton(("##rmPlayer_" + std::to_string(i)).c_str(), rmBox, icons::Icon::Close, rmOpt)) {
                 removeRosterIdx = i;
             }
-            SkipTop(inner, m.xs);
+            SkipTop(inner, slotGap);
         }
 
-        // Dashed/tinted drop hint footer inside team panel
-        ImRect hintBox(inner.Min.x, zone.Max.y - m.xl - 28.0f * scale, inner.Max.x, zone.Max.y - m.xl);
-        dl->AddRectFilled(hintBox.Min, hintBox.Max,
-                          hoveredDrop ? ((accent & 0x00FFFFFFu) | (55u << 24)) : IM_COL32(255, 255, 255, 8),
-                          m.radiusSm);
-        draw::RectOutline(dl, hintBox,
-                          hoveredDrop ? accent : IM_COL32(255, 255, 255, 26),
-                          m.radiusSm, hoveredDrop ? 1.5f : 1.0f);
-        draw::TextIn(dl, type::Role::Caption, hintBox,
-                     hoveredDrop ? accent : c.textTertiary,
-                     hoveredDrop ? (team == 0 ? "Release to add to Blue Team" : "Release to add to Orange Team")
-                                 : (count == 0 ? "Drag bots here" : "Drop more bots here"),
-                     draw::Align::Center);
+        // Drop slot: sits right after the last player.
+        ImRect drop = TakeTop(inner, slotH);
+        const ImU32 dropFill = hoveredDrop ? ((accent & 0x00FFFFFFu) | (36u << 24)) : IM_COL32(255, 255, 255, 5);
+        dl->AddRectFilled(drop.Min, drop.Max, dropFill, m.radiusMd);
+        draw::RectOutline(dl, drop, hoveredDrop ? accent : (drag_.dragging ? borderTint : IM_COL32(255, 255, 255, 22)),
+                          m.radiusMd, hoveredDrop ? 1.5f : 1.0f);
+        const char* hint = hoveredDrop ? "Release to add"
+                                       : (drag_.dragging ? "Drop here" : "Drag a bot here");
+        const float hintW = draw::TextSize(type::Role::Caption, hint).x;
+        const float iconS = 14.0f * scale;
+        const float groupW = iconS + m.sm + hintW;
+        const float gx = drop.GetCenter().x - groupW * 0.5f;
+        const ImU32 hintCol = hoveredDrop ? accent : c.textTertiary;
+        icons::DrawCentered(dl, icons::Icon::Plus, ImVec2(gx + iconS * 0.5f, drop.GetCenter().y), iconS, hintCol);
+        draw::TextIn(dl, type::Role::Caption, ImRect(gx + iconS + m.sm, drop.Min.y, drop.Max.x, drop.Max.y),
+                     hintCol, hint, draw::Align::Left);
     };
 
-    drawTeamPanel(blueZone, 0, "BLUE TEAM", blueCount, kBlueAccent, kBlueBg, kBlueBgHot, kBlueBorder, overBlue);
-    drawTeamPanel(orangeZone, 1, "ORANGE TEAM", orangeCount, kOrangeAccent, kOrangeBg, kOrangeBgHot, kOrangeBorder, overOrange);
+    drawTeamPanel(blueZone, 0, "Blue team", blueCount, kBlueAccent, kBlueBg, kBlueBgHot, kBlueBorder, overBlue);
+    drawTeamPanel(orangeZone, 1, "Orange team", orangeCount, kOrangeAccent, kOrangeBg, kOrangeBgHot, kOrangeBorder, overOrange);
 
     if (removeRosterIdx >= 0 && removeRosterIdx < static_cast<int>(roster_.size())) {
         roster_.erase(roster_.begin() + removeRosterIdx);
     }
 
-    // Center VS & quick team actions
+    // Centre column: VS mark with swap and clear underneath.
     {
-        const float cy = vsZone.GetCenter().y;
-        const float badgeS = 44.0f * scale;
-        ImRect vsCircle(vsZone.GetCenter().x - badgeS * 0.5f, cy - badgeS - m.sm,
-                        vsZone.GetCenter().x + badgeS * 0.5f, cy - m.sm);
+        const float badgeS = 40.0f * scale;
+        const float iconBtn = IconButtonSize(ButtonSize::Small);
+        const float stackH = badgeS + m.md + iconBtn + m.xs + iconBtn;
+        const float top = vsZone.GetCenter().y - stackH * 0.5f;
+        const float cx = vsZone.GetCenter().x;
+        ImRect vsCircle(cx - badgeS * 0.5f, top, cx + badgeS * 0.5f, top + badgeS);
         dl->AddRectFilled(vsCircle.Min, vsCircle.Max, c.surfaceRaised, badgeS * 0.5f);
-        draw::RectOutline(dl, vsCircle, c.border, badgeS * 0.5f, 1.2f);
-        draw::TextIn(dl, type::Role::BodyStrong, vsCircle, c.textPrimary, "VS", draw::Align::Center);
+        draw::RectOutline(dl, vsCircle, c.border, badgeS * 0.5f, 1.0f);
+        draw::TextIn(dl, type::Role::Label, vsCircle, c.textSecondary, "VS", draw::Align::Center);
 
-        ButtonOptions midOpt;
-        midOpt.variant = ButtonVariant::Secondary;
-        midOpt.size = ButtonSize::Small;
-        if (Button("##rlbotSwapTeams", ImRect(vsZone.Min.x, cy, vsZone.Max.x, cy + smBtnH), "Swap", midOpt)) {
+        IconButtonOptions swapOpt;
+        swapOpt.size = ButtonSize::Small;
+        swapOpt.tooltip = "Swap teams";
+        swapOpt.disabled = roster_.empty();
+        const float by = vsCircle.Max.y + m.md;
+        if (IconButton("##rlbotSwapTeams", ImRect(cx - iconBtn * 0.5f, by, cx + iconBtn * 0.5f, by + iconBtn),
+                       icons::Icon::Swap, swapOpt)) {
             for (auto& s : roster_) s.team = (s.team == 0 ? 1 : 0);
         }
-        ButtonOptions clrOpt;
-        clrOpt.variant = ButtonVariant::Ghost;
+        IconButtonOptions clrOpt;
         clrOpt.size = ButtonSize::Small;
-        if (Button("##rlbotClearAll", ImRect(vsZone.Min.x, cy + smBtnH + m.xs, vsZone.Max.x, cy + smBtnH * 2 + m.xs), "Clear", clrOpt)) {
+        clrOpt.tooltip = "Clear both teams";
+        clrOpt.disabled = roster_.empty();
+        const float cy2 = by + iconBtn + m.xs;
+        if (IconButton("##rlbotClearAll", ImRect(cx - iconBtn * 0.5f, cy2, cx + iconBtn * 0.5f, cy2 + iconBtn),
+                       icons::Icon::Trash, clrOpt)) {
             roster_.clear();
         }
     }
@@ -775,7 +805,7 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     // =========================================================================
     const float ddH = DropdownHeight();
     const float cbH = 26.0f * scale;
-    const float capH = type::LineHeight(type::Role::Caption);
+    const float capH = type::LineHeight(type::Role::Label);
     const float mutDrawerH = showMutators_ ? (m.lg + capH + 2.0f * scale + ddH + m.md + cbH) : 0.0f;
     const float matchBarH = m.lg * 2 + capH + 2.0f * scale + std::max(ddH, btnH) + mutDrawerH;
 
@@ -802,9 +832,9 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     const float platW = controlsW * 0.28f;
 
     ImRect lblRow = TakeTop(mi, capH);
-    draw::TextIn(dl, type::Role::Caption, ImRect(lblRow.Min.x, lblRow.Min.y, lblRow.Min.x + mapW, lblRow.Max.y), c.textTertiary, "Arena Map", draw::Align::Left);
-    draw::TextIn(dl, type::Role::Caption, ImRect(lblRow.Min.x + mapW + m.sm, lblRow.Min.y, lblRow.Min.x + mapW + m.sm + modeW, lblRow.Max.y), c.textTertiary, "Game Mode", draw::Align::Left);
-    draw::TextIn(dl, type::Role::Caption, ImRect(lblRow.Min.x + mapW + modeW + m.sm * 2, lblRow.Min.y, lblRow.Min.x + controlsW + m.sm * 2, lblRow.Max.y), c.textTertiary, "Launcher", draw::Align::Left);
+    draw::TextIn(dl, type::Role::Label, ImRect(lblRow.Min.x, lblRow.Min.y, lblRow.Min.x + mapW, lblRow.Max.y), c.textSecondary, "Arena", draw::Align::Left);
+    draw::TextIn(dl, type::Role::Label, ImRect(lblRow.Min.x + mapW + m.sm, lblRow.Min.y, lblRow.Min.x + mapW + m.sm + modeW, lblRow.Max.y), c.textSecondary, "Game mode", draw::Align::Left);
+    draw::TextIn(dl, type::Role::Label, ImRect(lblRow.Min.x + mapW + modeW + m.sm * 2, lblRow.Min.y, lblRow.Min.x + controlsW + m.sm * 2, lblRow.Max.y), c.textSecondary, "Launcher", draw::Align::Left);
     SkipTop(mi, 2.0f * scale);
 
     ImRect ctrlRow = TakeTop(mi, std::max(ddH, btnH));
@@ -847,11 +877,11 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
         SkipTop(mi, m.lg);
         const float mw = (mi.GetWidth() - m.sm * 4) / 5.0f;
         ImRect mLbl = TakeTop(mi, capH);
-        const char* mNames[5] = {"Match Length", "Boost Amount", "Game Speed", "Ball Type", "Gravity"};
+        const char* mNames[5] = {"Match length", "Boost amount", "Game speed", "Ball type", "Gravity"};
         for (int k = 0; k < 5; ++k) {
-            draw::TextIn(dl, type::Role::Caption,
+            draw::TextIn(dl, type::Role::Label,
                          ImRect(mLbl.Min.x + k * (mw + m.sm), mLbl.Min.y, mLbl.Min.x + k * (mw + m.sm) + mw, mLbl.Max.y),
-                         c.textTertiary, mNames[k], draw::Align::Left);
+                         c.textSecondary, mNames[k], draw::Align::Left);
         }
         SkipTop(mi, 2.0f * scale);
         ImRect mDd = TakeTop(mi, ddH);
@@ -1000,28 +1030,27 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
         SkipTop(area, m.md);
     }
 
-    ImRect poolHeader = TakeTop(area, SearchFieldHeight());
-    const float searchW = std::min(300.0f * scale, poolHeader.GetWidth() * 0.36f);
+    // Pool toolbar: search, filter segments, result count.
+    static const std::vector<std::string> kFilterLabels = {"All", "Built-in", "Custom", "1v1", "Teamplay", "Special"};
+    SegmentedOptions segOpt;
+    segOpt.compact = true;
+    const float segW = SegmentedWidth(kFilterLabels, segOpt);
+    const float segH = SegmentedHeight(segOpt);
+    const float toolbarH = std::max(SearchFieldHeight(), segH);
+    ImRect poolHeader = TakeTop(area, toolbarH);
+    const float searchW = std::clamp(poolHeader.GetWidth() - segW - m.lg - 90.0f * scale, 180.0f * scale, 360.0f * scale);
     SearchFieldOptions sfo;
-    sfo.placeholder = "Search bots by name, dev, tag...";
-    SearchField("##rlbotPoolSearch", ImRect(poolHeader.Min.x, poolHeader.Min.y, poolHeader.Min.x + searchW, poolHeader.Max.y), search_, sfo);
-
-    const char* filterLabels[6] = {"All", "Built-in", "Custom", "1v1", "Teamplay", "Special"};
-    float fx = poolHeader.Min.x + searchW + m.md;
-    for (int f = 0; f < 6; ++f) {
-        ButtonOptions fo;
-        fo.variant = (filterTab_ == f) ? ButtonVariant::Primary : ButtonVariant::Secondary;
-        fo.size = ButtonSize::Small;
-        const float fw = ButtonWidth(filterLabels[f], fo);
-        if (fx + fw <= poolHeader.Max.x + 2.0f) {
-            const float fy = poolHeader.GetCenter().y - smBtnH * 0.5f;
-            if (Button(("##rlbotFilter_" + std::to_string(f)).c_str(), ImRect(fx, fy, fx + fw, fy + smBtnH), filterLabels[f], fo)) {
-                filterTab_ = f;
-            }
-            fx += fw + m.xs;
-        }
-    }
-    SkipTop(area, m.md);
+    sfo.placeholder = "Search bots by name, developer or tag";
+    SearchField("##rlbotPoolSearch",
+                ImRect(poolHeader.Min.x, poolHeader.GetCenter().y - SearchFieldHeight() * 0.5f,
+                       poolHeader.Min.x + searchW, poolHeader.GetCenter().y + SearchFieldHeight() * 0.5f),
+                search_, sfo);
+    const float segX = poolHeader.Min.x + searchW + m.lg;
+    SegmentedControl("##rlbotPoolFilter",
+                     ImRect(segX, poolHeader.GetCenter().y - segH * 0.5f,
+                            std::min(segX + segW, poolHeader.Max.x), poolHeader.GetCenter().y + segH * 0.5f),
+                     kFilterLabels, filterTab_, segOpt);
+    SkipTop(area, m.lg);
 
     // Build unified card list: Built-ins (if matching) + ALL matching community bots
     struct PoolTile {
@@ -1039,7 +1068,8 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
                 tiles.push_back({
                     {b.kind, 0, b.name, b.sub, {}, {}, b.skill},
                     b.sub,
-                    b.kind == backend::RLBotPlayerKind::Human ? "Play yourself as a human driver." : "Built-in Rocket League Psyonix AI bot.",
+                    b.kind == backend::RLBotPlayerKind::Human ? "Play yourself as a human driver."
+                                                              : "Rocket League's built-in Psyonix bot.",
                     "", "", {}
                 });
             }
@@ -1060,17 +1090,22 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     }
 
     const int cols = area.GetWidth() >= 960.0f * scale ? 4 : (area.GetWidth() >= 680.0f * scale ? 3 : 2);
-    const float tileGap = m.sm;
+    const float tileGap = m.md;
     const float tileW = (area.GetWidth() - tileGap * (cols - 1)) / static_cast<float>(cols);
-    const float tileH = 74.0f * scale;
+    const float tileH = 68.0f * scale;
 
     const PoolTile* hoveredTooltipTile = nullptr;
+    ImRect hoveredCard;
 
     if (tiles.empty()) {
-        ImRect emptyBox = TakeTop(area, 72.0f * scale);
-        Surface(emptyBox, SurfaceLevel::Inset, m.radiusMd);
-        draw::TextIn(dl, type::Role::Body, emptyBox, c.textSecondary,
-                     "No bots match this filter. Try 'All' or click 'Download BotPack'.", draw::Align::Center);
+        ImRect emptyBox = TakeTop(area, 120.0f * scale);
+        EmptyStateOptions eo;
+        eo.icon = icons::Icon::Search;
+        eo.title = "No bots match";
+        eo.description = bots_.empty() ? "Download the BotPack to get community bots."
+                                       : "Try another search or the All filter.";
+        eo.compact = true;
+        EmptyState("##rlbotPoolEmpty", emptyBox, eo);
     } else {
         const int rows = static_cast<int>((tiles.size() + static_cast<size_t>(cols) - 1) / static_cast<size_t>(cols));
         for (int r = 0; r < rows; ++r) {
@@ -1085,17 +1120,17 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
                 const bool cardHover = !drag_.dragging && card.Contains(mouse) &&
                                        ImGui::IsWindowHovered(ImGuiHoveredFlags_None);
 
-                // Quick-add B / O mini buttons on right when hovered
-                const float chipW = 24.0f * scale;
-                const float chipH = 22.0f * scale;
-                ImRect bChip(card.Max.x - chipW - m.sm, card.Min.y + 11.0f * scale,
-                             card.Max.x - m.sm, card.Min.y + 11.0f * scale + chipH);
-                ImRect oChip(card.Max.x - chipW - m.sm, card.Max.y - 11.0f * scale - chipH,
-                             card.Max.x - m.sm, card.Max.y - 11.0f * scale);
+                // Quick-add chips, shown on hover, side by side on the right.
+                const float chipW = 26.0f * scale;
+                const float chipH = 24.0f * scale;
+                const float chipY = card.GetCenter().y - chipH * 0.5f;
+                ImRect oChip(card.Max.x - m.md - chipW, chipY, card.Max.x - m.md, chipY + chipH);
+                ImRect bChip(oChip.Min.x - m.xs - chipW, chipY, oChip.Min.x - m.xs, chipY + chipH);
                 const bool overMini = cardHover && (bChip.Contains(mouse) || oChip.Contains(mouse));
 
                 if (cardHover && !overMini) {
                     hoveredTooltipTile = &tile;
+                    hoveredCard = card;
                     ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                     if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                         drag_.pressed = true;
@@ -1108,31 +1143,34 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
 
                 Surface(card, SurfaceLevel::Raised, m.radiusMd);
                 if (cardHover) dl->AddRectFilled(card.Min, card.Max, c.surfaceHover, m.radiusMd);
-                draw::RectOutline(dl, card, cardHover ? c.accentBorder : c.borderSubtle, m.radiusMd);
+                draw::RectOutline(dl, card, cardHover ? c.borderStrong : c.borderSubtle, m.radiusMd);
 
-                // Bot 48x48 icon
-                const float avS = 48.0f * scale;
-                ImRect avBox(card.Min.x + m.md, card.GetCenter().y - avS * 0.5f,
-                             card.Min.x + m.md + avS, card.GetCenter().y + avS * 0.5f);
-                DrawBotAvatar(dl, avBox, context, tile.slot.kind, tile.slot.name, tile.slot.logoPath, 10.0f * scale);
+                const float avS = 44.0f * scale;
+                ImRect avBox(card.Min.x + m.lg, card.GetCenter().y - avS * 0.5f,
+                             card.Min.x + m.lg + avS, card.GetCenter().y + avS * 0.5f);
+                DrawBotAvatar(dl, avBox, context, tile.slot.kind, tile.slot.name, tile.slot.logoPath, 9.0f * scale);
 
-                // Name + subtitle
-                const float textMaxX = cardHover ? (bChip.Min.x - m.xs) : (card.Max.x - m.md);
+                const float textX = avBox.Max.x + m.lg;
+                const float textMaxX = cardHover ? (bChip.Min.x - m.sm) : (card.Max.x - m.lg);
+                const float textW = std::max(0.0f, textMaxX - textX);
                 const float nameH = type::LineHeight(type::Role::BodyStrong);
                 const float subH = type::LineHeight(type::Role::Caption);
                 const float ty = card.GetCenter().y - (nameH + subH + 2.0f * scale) * 0.5f;
-                draw::TextIn(dl, type::Role::BodyStrong, ImRect(avBox.Max.x + m.md, ty, textMaxX, ty + nameH),
-                             c.textPrimary, tile.slot.name.c_str(), draw::Align::Left);
-                draw::TextIn(dl, type::Role::Caption, ImRect(avBox.Max.x + m.md, ty + nameH + 2.0f * scale, textMaxX, ty + nameH + 2.0f * scale + subH),
-                             c.textSecondary, tile.subtitle.c_str(), draw::Align::Left);
+                const std::string name = draw::Truncate(type::Role::BodyStrong, tile.slot.name.c_str(), textW);
+                const std::string sub = draw::Truncate(type::Role::Caption, tile.subtitle.c_str(), textW);
+                draw::TextIn(dl, type::Role::BodyStrong, ImRect(textX, ty, textMaxX, ty + nameH),
+                             c.textPrimary, name.c_str(), draw::Align::Left);
+                draw::TextIn(dl, type::Role::Caption, ImRect(textX, ty + nameH + 2.0f * scale, textMaxX, ty + nameH + 2.0f * scale + subH),
+                             c.textTertiary, sub.c_str(), draw::Align::Left);
 
-                // Subtle B / O quick-add buttons on hover
                 if (cardHover) {
                     auto drawChip = [&](const ImRect& rBox, const char* lbl, ImU32 col, int team) {
                         const bool hov = rBox.Contains(mouse);
-                        dl->AddRectFilled(rBox.Min, rBox.Max, (col & 0x00FFFFFFu) | ((hov ? 180u : 85u) << 24), 5.0f * scale);
-                        draw::RectOutline(dl, rBox, col, 5.0f * scale, 1.0f);
-                        draw::TextIn(dl, type::Role::Caption, rBox, IM_COL32(255, 255, 255, 255), lbl, draw::Align::Center);
+                        dl->AddRectFilled(rBox.Min, rBox.Max, (col & 0x00FFFFFFu) | ((hov ? 200u : 46u) << 24), m.radiusSm);
+                        draw::RectOutline(dl, rBox, (col & 0x00FFFFFFu) | ((hov ? 255u : 150u) << 24), m.radiusSm, 1.0f);
+                        draw::TextIn(dl, type::Role::Label, rBox, hov ? IM_COL32(255, 255, 255, 255) : col, lbl,
+                                     draw::Align::Center);
+                        if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
                         if (hov && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
                             auto s = tile.slot;
                             s.team = team;
@@ -1147,22 +1185,58 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
         }
     }
 
-    // Hover tooltip with full bot details
-    if (hoveredTooltipTile && !drag_.dragging && !hoveredTooltipTile->description.empty()) {
-        ImGui::BeginTooltip();
-        ImGui::PushTextWrapPos(340.0f * scale);
-        ImGui::TextUnformatted(hoveredTooltipTile->slot.name.c_str());
-        if (!hoveredTooltipTile->subtitle.empty()) {
-            ImGui::TextDisabled("%s", hoveredTooltipTile->subtitle.c_str());
+    // Details popover for the hovered card, after a short dwell, in the app's
+    // own tooltip style (raised surface, hairline border, soft shadow).
+    {
+        const std::string key = hoveredTooltipTile && !drag_.dragging ? hoveredTooltipTile->slot.name : std::string();
+        if (key != hoverTile_) { hoverTile_ = key; hoverDwell_ = 0.0f; }
+        else if (!key.empty()) hoverDwell_ += ImGui::GetIO().DeltaTime;
+    }
+    if (hoveredTooltipTile && !drag_.dragging && hoverDwell_ >= 0.45f &&
+        !hoveredTooltipTile->description.empty()) {
+        const PoolTile& tip = *hoveredTooltipTile;
+        ImDrawList* fg = ImGui::GetForegroundDrawList();
+        const float popW = 320.0f * scale;
+        const float pad = m.lg;
+        const float wrapW = popW - pad * 2;
+        std::string tagLine;
+        for (const auto& t : tip.tags) tagLine += (tagLine.empty() ? "" : "  ·  ") + t;
+        const std::string fact = tip.funFact.empty() ? std::string() : "Fun fact: " + tip.funFact;
+        const float nameH = type::LineHeight(type::Role::CardTitle);
+        const float subH = type::LineHeight(type::Role::Caption);
+        const float descH = draw::TextWrappedHeight(type::Role::Secondary, wrapW, tip.description.c_str());
+        const float factH = fact.empty() ? 0.0f : m.md + draw::TextWrappedHeight(type::Role::Caption, wrapW, fact.c_str());
+        const float tagH = tagLine.empty() ? 0.0f : m.md + draw::TextWrappedHeight(type::Role::Caption, wrapW, tagLine.c_str());
+        const float popH = pad * 2 + nameH + subH + m.md + 1.0f + m.md + descH + factH + tagH;
+
+        const ImGuiViewport* vp = ImGui::GetMainViewport();
+        float px = hoveredCard.Min.x;
+        float py = hoveredCard.Max.y + m.sm;
+        if (py + popH > vp->Pos.y + vp->Size.y - m.md) py = hoveredCard.Min.y - popH - m.sm;
+        px = std::clamp(px, vp->Pos.x + m.md, vp->Pos.x + vp->Size.x - popW - m.md);
+        py = std::max(py, vp->Pos.y + m.md);
+        const ImRect pop(std::round(px), std::round(py), std::round(px + popW), std::round(py + popH));
+        draw::Shadow(fg, pop, m.radiusMd, 14.0f * scale, 0.9f, ImVec2(0.0f, 4.0f));
+        draw::Rect(fg, pop, c.surfaceRaised, m.radiusMd);
+        draw::RectOutline(fg, pop, c.borderStrong, m.radiusMd);
+
+        ImRect pi = Inset(pop, pad);
+        draw::TextIn(fg, type::Role::CardTitle, TakeTop(pi, nameH), c.textPrimary, tip.slot.name.c_str(), draw::Align::Left);
+        draw::TextIn(fg, type::Role::Caption, TakeTop(pi, subH), c.textTertiary, tip.subtitle.c_str(), draw::Align::Left);
+        SkipTop(pi, m.md);
+        draw::HDivider(fg, pi.Min.x, pi.Max.x, pi.Min.y, c.borderSubtle);
+        SkipTop(pi, 1.0f + m.md);
+        draw::TextWrapped(fg, type::Role::Secondary, TakeTop(pi, descH).Min, wrapW, c.textSecondary, tip.description.c_str());
+        if (!fact.empty()) {
+            SkipTop(pi, m.md);
+            const float h = factH - m.md;
+            draw::TextWrapped(fg, type::Role::Caption, TakeTop(pi, h).Min, wrapW, c.textTertiary, fact.c_str());
         }
-        ImGui::Separator();
-        ImGui::TextWrapped("%s", hoveredTooltipTile->description.c_str());
-        if (!hoveredTooltipTile->funFact.empty()) {
-            ImGui::Spacing();
-            ImGui::TextDisabled("Fun fact: %s", hoveredTooltipTile->funFact.c_str());
+        if (!tagLine.empty()) {
+            SkipTop(pi, m.md);
+            const float h = tagH - m.md;
+            draw::TextWrapped(fg, type::Role::Caption, TakeTop(pi, h).Min, wrapW, c.accent, tagLine.c_str());
         }
-        ImGui::PopTextWrapPos();
-        ImGui::EndTooltip();
     }
 
     // =========================================================================

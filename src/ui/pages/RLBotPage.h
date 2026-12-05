@@ -42,6 +42,8 @@ private:
     // Match builder state
     std::string search_;
     int filterTab_ = 0;  // 0=All, 1=Built-in, 2=Custom, 3=1v1, 4=Teamplay, 5=Special
+    std::string hoverTile_;   // bot card under the mouse, for the details popover delay
+    float hoverDwell_ = 0.0f;
     int launcherIndex_ = 0;  // 0=Epic, 1=Steam
     int mapIndex_ = 0;
     int modeIndex_ = 0;
