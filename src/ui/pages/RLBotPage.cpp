@@ -2,6 +2,7 @@
 
 #include "app/platform/TextureStore.h"
 #include "backend/Appearance.h"
+#include "backend/AerialTrainer.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
 #include "backend/LaunchSupport.h"
@@ -290,6 +291,7 @@ std::pair<bool, std::string> PrepareCosmeticsForRLBot(const backend::ServiceHub&
     auto rollback = [&] {
         hub.titles->StopPreparedProxy();
         hub.swaps->RestoreSessionFiles();
+        backend::RestoreAerialTrainer(assets);
         backend::RestoreCustomCars(assets);
         backend::RestoreMatchMap(assets, gameRoot);
         backend::RestoreAppearance(assets);
@@ -300,6 +302,7 @@ std::pair<bool, std::string> PrepareCosmeticsForRLBot(const backend::ServiceHub&
     };
 
     if (!hub.swaps->RestoreSessionFiles()) { rollback(); return {false, hub.swaps->LastError()}; }
+    if (auto r = backend::RestoreAerialTrainer(assets); !r.first) { rollback(); return r; }
     if (auto r = backend::RestoreCustomCars(assets); !r.first) { rollback(); return r; }
     if (auto r = backend::RestoreMatchMap(assets, gameRoot); !r.first) { rollback(); return r; }
     if (auto r = backend::RestoreAppearance(assets); !r.first) { rollback(); return r; }
@@ -313,6 +316,7 @@ std::pair<bool, std::string> PrepareCosmeticsForRLBot(const backend::ServiceHub&
     if (auto r = backend::PrepareAppearance(gameRoot, assets); !r.first) { rollback(); return r; }
     if (auto r = backend::PrepareCustomCars(gameRoot, assets); !r.first) { rollback(); return r; }
     if (auto r = backend::PrepareMatchMap(gameRoot, assets); !r.first) { rollback(); return r; }
+    if (auto r = backend::PrepareAerialTrainer(gameRoot, assets); !r.first) { rollback(); return r; }
     if (!hub.swaps->ApplyEquipped()) {
         const auto err = hub.swaps->LastError();
         rollback();

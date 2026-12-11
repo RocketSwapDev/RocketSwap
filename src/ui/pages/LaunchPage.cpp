@@ -12,6 +12,7 @@
 #include "backend/MatchMap.h"
 #include "backend/WheelTrim.h"
 #include "backend/Appearance.h"
+#include "backend/AerialTrainer.h"
 #include "update/GameKeys.h"
 #include <cmath>
 #include <cstdio>
@@ -309,6 +310,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // cars, palette, then underglow.
                             if (!swaps->RestoreSessionFiles())
                                 return std::make_pair(false, swaps->LastError());
+                            const auto recoveredTrainer = backend::RestoreAerialTrainer(assets);
+                            if (!recoveredTrainer.first) return recoveredTrainer;
                             const auto recoveredCars = backend::RestoreCustomCars(assets);
                             if (!recoveredCars.first) return recoveredCars;
                             const auto recoveredMatchMap = backend::RestoreMatchMap(assets, std::filesystem::u8path(*gameRoot));
@@ -345,6 +348,9 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             if (!customCars.first) return customCars;
                             const auto matchMap = backend::PrepareMatchMap(std::filesystem::u8path(*gameRoot), assets);
                             if (!matchMap.first) return matchMap;
+                            // Applied last on TAGame.upk, so it is restored first.
+                            const auto aerialTrainer = backend::PrepareAerialTrainer(std::filesystem::u8path(*gameRoot), assets);
+                            if (!aerialTrainer.first) return aerialTrainer;
                             if (!swaps->ApplyEquipped()) return std::make_pair(false,
                                 std::string("Items and titles could not be prepared: ") + swaps->LastError());
                             auto session = backend::PrepareRuntimeSession();
@@ -363,6 +369,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             titles->StopPreparedProxy();
                             if(!swaps->RestoreSessionFiles())
                                 LogError("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]");
+                            const auto aerialTrainer = backend::RestoreAerialTrainer(assets);
+                            if (!aerialTrainer.first) LogError("Aerial Trainer", aerialTrainer.second);
                             const auto customCars = backend::RestoreCustomCars(assets);
                             if (!customCars.first) LogError("Custom Cars", customCars.second);
                             const auto matchMap = backend::RestoreMatchMap(assets,
