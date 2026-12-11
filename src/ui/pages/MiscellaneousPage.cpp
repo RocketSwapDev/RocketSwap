@@ -201,11 +201,12 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         Tool{"Auto GG", "Automatically send 'gg' in chat when a match ends."},
         Tool{"Car Trim", "Customize your car trim/outline color or enable rainbow mode."},
         Tool{"Boost Colors", "Customize your boost color or enable rainbow mode."},
+        Tool{"Map Merge", "Play one arena's field inside another arena's surroundings."},
     };
     // Flat display order without section headers (index 5 / Underglow removed).
     static constexpr std::array order{
         0, 1, 20, 21, 3, 10, 12, 13, 14, 16,
-        2, 4, 6, 15, 17, 18, 19, 7, 8, 9, 11
+        2, 4, 6, 15, 22, 17, 18, 19, 7, 8, 9, 11
     };
     if (selectedTab_ == 5) selectedTab_ = 0;
     area.Max.y = content.Max.y - m.pagePadY;
@@ -278,6 +279,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 19) DrawAutoGG(area, context);
     else if (selectedTab_ == 20) DrawCarTrim(area, context);
     else if (selectedTab_ == 21) DrawBoostColors(area, context);
+    else if (selectedTab_ == 22) DrawMapMerge(area, context);
 
 }
 
@@ -828,6 +830,130 @@ void MiscellaneousPage::DrawMatchMap(const ImRect& content, PageContext& context
     }
     const int totalRows = (static_cast<int>(filtered.size()) + columns - 1) / columns;
     SkipTop(area, totalRows * (cellH + m.sm));
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+}
+
+void MiscellaneousPage::DrawMapMerge(const ImRect& content, PageContext& context) {
+    const auto& m = theme::M();
+    const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##mapMerge", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto* dl = ImGui::GetWindowDrawList();
+
+    const std::string gameRoot = context.services.game ? context.services.game->Status().installPath : std::string{};
+    if (matchMaps_.empty() || matchMapScannedRoot_ != gameRoot) {
+        matchMapScannedRoot_ = gameRoot;
+        matchMaps_ = backend::DiscoverMatchMaps(std::filesystem::u8path(gameRoot));
+    }
+
+    auto config = backend::LoadMapMerge();
+    auto save = [&](const char* okToast = nullptr) {
+        std::string error;
+        if (!backend::SaveMapMerge(config, error))
+            PushToast(ToastTone::Error, "Map Merge", error.c_str());
+        else if (okToast)
+            PushToast(ToastTone::Success, "Map Merge", okToast);
+    };
+
+    // Status & controls card (same geometry as Match Map).
+    const float headerH = m.lg * 2.f + std::round(34.f * scale);
+    const ImRect statusCard = TakeTop(area, headerH);
+    Surface(statusCard);
+    ImRect sBody = Inset(statusCard, m.xl, m.lg);
+    ImRect topRow = TakeTop(sBody, std::round(34.f * scale));
+    ButtonOptions restoreOpt;
+    restoreOpt.size = ButtonSize::Small;
+    restoreOpt.variant = ButtonVariant::Secondary;
+    restoreOpt.disabled = !config.enabled && !backend::MatchMapSessionActive();
+    const float restoreW = ButtonWidth("Restore original", restoreOpt);
+    const ImRect restoreBox = RightCenter(topRow, ImVec2(restoreW, ButtonHeight(ButtonSize::Small)));
+    if (Button("##restoreMapMerge", restoreBox, "Restore original", restoreOpt)) {
+        config.enabled = false;
+        save();
+        const bool running = context.services.game && context.services.game->Status().running;
+        if (!running && backend::MatchMapSessionActive()) {
+            const auto res = backend::RestoreMatchMap(std::filesystem::u8path(context.assetsDir),
+                                                      std::filesystem::u8path(gameRoot));
+            PushToast(res.first ? ToastTone::Success : ToastTone::Error, "Map Merge",
+                      res.first ? "Original arenas restored." : res.second.c_str());
+        } else {
+            PushToast(ToastTone::Success, "Map Merge",
+                      running ? "Map Merge disabled. Original arenas restore when Rocket League closes."
+                              : "Map Merge disabled.");
+        }
+    }
+    topRow.Max.x = restoreBox.Min.x - m.lg;
+
+    const ImRect toggleBox = LeftCenter(topRow, ToggleSize());
+    if (Toggle("##mapMergeEnabled", toggleBox, config.enabled)) {
+        save(config.enabled ? "Map Merge enabled for your next RocketSwap launch. Match Map was turned off."
+                            : "Map Merge disabled.");
+    }
+    const std::string statusText = config.enabled
+        ? (backend::MatchMapLabel(config.field) + " field in " + backend::MatchMapLabel(config.background))
+        : "Off";
+    draw::TextIn(dl, type::Role::BodyStrong,
+                 ImRect(toggleBox.Max.x + m.md, topRow.Min.y, topRow.Max.x, topRow.Max.y),
+                 config.enabled ? c.textPrimary : c.textSecondary, statusText.c_str());
+
+    // Field and surroundings pickers.
+    SkipTop(area, m.md);
+    std::vector<std::string> labels;
+    labels.reserve(matchMaps_.size());
+    for (const auto& arena : matchMaps_) labels.push_back(arena.label);
+    auto lowerStr = [](std::string v) {
+        for (auto& ch : v) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return v;
+    };
+    auto indexOf = [&](const std::string& file) {
+        const std::string want = lowerStr(file);
+        for (int i = 0; i < static_cast<int>(matchMaps_.size()); ++i) {
+            if (lowerStr(matchMaps_[i].file) == want) return i;
+        }
+        return 0;
+    };
+
+    const float labelH = type::LineHeight(type::Role::Label);
+    const char* note =
+        "The field, goals, boost pads and walls come from the field arena. The stands, sky, "
+        "lighting and everything outside come from the surroundings arena. Every standard Soccar "
+        "arena, online matches included, loads the merged map. Changes apply on your next RocketSwap launch.";
+    const float pickerW = area.GetWidth() - m.xl * 2.f;
+    const float noteH = draw::TextWrappedHeight(type::Role::Caption, pickerW, note);
+    const float panelH = m.lg * 2.f + labelH + m.xs + DropdownHeight() + m.lg + noteH;
+    ImRect panel = TakeTop(area, panelH);
+    Surface(panel);
+    ImRect body = Inset(panel, m.xl, m.lg);
+
+    ImRect labelRow = TakeTop(body, labelH);
+    const float columnW = std::round((labelRow.GetWidth() - m.md) * 0.5f);
+    ImRect fieldLabel = TakeLeft(labelRow, columnW);
+    labelRow.Min.x += m.md;
+    draw::TextIn(dl, type::Role::Label, fieldLabel, c.textSecondary, "Field from", draw::Align::Left);
+    draw::TextIn(dl, type::Role::Label, labelRow, c.textSecondary, "Surroundings from", draw::Align::Left);
+    SkipTop(body, m.xs);
+    ImRect pickRow = TakeTop(body, DropdownHeight());
+    ImRect fieldPick = TakeLeft(pickRow, columnW);
+    pickRow.Min.x += m.md;
+    if (!matchMaps_.empty()) {
+        int fieldIndex = indexOf(config.field);
+        if (Dropdown("##mapMergeField", fieldPick, labels, fieldIndex)) {
+            config.field = matchMaps_[fieldIndex].file;
+            const std::string msg = "Field: " + matchMaps_[fieldIndex].label + ".";
+            save(msg.c_str());
+        }
+        int backgroundIndex = indexOf(config.background);
+        if (Dropdown("##mapMergeBackground", pickRow, labels, backgroundIndex)) {
+            config.background = matchMaps_[backgroundIndex].file;
+            const std::string msg = "Surroundings: " + matchMaps_[backgroundIndex].label + ".";
+            save(msg.c_str());
+        }
+    }
+    SkipTop(body, m.lg);
+    draw::TextWrapped(dl, type::Role::Caption, body.Min, pickerW, c.textTertiary, note);
+
     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
 }
 

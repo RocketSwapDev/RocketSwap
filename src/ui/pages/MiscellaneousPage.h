@@ -33,6 +33,7 @@ protected:
     void DrawInstantSuite(const ImRect& content, PageContext& context);
     void DrawWheelCamber(const ImRect& content, PageContext& context);
     void DrawMatchMap(const ImRect& content, PageContext& context);
+    void DrawMapMerge(const ImRect& content, PageContext& context);
     void DrawInputOverlay(const ImRect& content, PageContext& context);
     CarColorsPage carColors_;
     PingDiagnosticsPage pingDiagnostics_;
