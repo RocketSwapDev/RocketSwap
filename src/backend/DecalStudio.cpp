@@ -670,6 +670,7 @@ bool PrepareCarAssets(const std::filesystem::path& assetsDir,
         outAssets.maskTexture = std::filesystem::u8path(result.value("bodyMaskTexture", std::string{}));
         outAssets.wheelTexture = std::filesystem::u8path(result.value("wheelTexture", std::string{}));
         outAssets.decalTexture = std::filesystem::u8path(result.value("decalTexture", std::string{}));
+        outAssets.decalIsDiffuse = result.value("decalDiffuse", false);
         outAssets.warning = decalWarning;
         if (result.contains("materialRoles") && result["materialRoles"].is_array() &&
             !result["materialRoles"].empty()) {
@@ -683,7 +684,9 @@ bool PrepareCarAssets(const std::filesystem::path& assetsDir,
         outAssets.warning = decalWarning;
         return true;
     }
-    if (outError.empty()) outError = bridgeErr;
+    // The helper's message names the real cause; the cache fallback's own
+    // "could not locate / discover" text only says the fallback had nothing.
+    if (!bridgeErr.empty()) outError = bridgeErr;
     return false;
 }
 
