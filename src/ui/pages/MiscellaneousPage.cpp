@@ -36,6 +36,7 @@
 #include "ui/core/Layout.h"
 #include "ui/core/ScrollArea.h"
 #include "ui/core/Widget.h"
+#include "ui/theme/Icons.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/Typography.h"
 
@@ -57,6 +58,88 @@ std::string ArenaHexFromColor(const float color[3]) {
     return value;
 }
 
+
+// Lobby background ids -> the arena whose menu preview art they show.
+const char* LobbyPreviewMap(const std::string& id) {
+    static const std::pair<const char*, const char*> kMap[] = {
+        {"MMBG_EuroDusk", "eurostadium_dusk_p"},     {"MMBG_ParisSnowy", "eurostadium_snownight_p"},
+        {"MMBG_AquaGrass", "underwater_grs_p"},      {"MMBG_Beach", "beach_p"},
+        {"MMBG_Beach_Night", "beach_night_p"},       {"MMBG_BeachNightGrass", "beach_night_grs_p"},
+        {"MMBG_Woods", "woods_p"},                   {"MMBG_WoodsNight", "woods_night_p"},
+        {"MMBG_China", "chn_stadium_p"},             {"MMBG_FireAndIce", "fni_stadium_p"},
+        {"MMBG_TokyoArcade", "neotokyo_arcade_p"},   {"MMBG_TokyoHax", "neotokyo_hax_p"},
+        {"MMBG_TokyoToon", "neotokyo_toon_p"},       {"MMBG_FutureUtopia", "uf_day_p"},
+        {"MMBG_FuturaNight", "uf_night_p"},          {"MMBG_Anniversary", "stadium_10a_p"},
+        {"MMBG_Circuit", "stadium_race_day_p"},      {"MMBG_Mall", "mall_day_p"},
+        {"MMBG_Paris", "paname_dusk_p"},             {"MMBG_Vida", "ff_dusk_p"},
+        {"MMBG_Outlaw", "outlaw_p"},                 {"MMBG_Oasis", "outlaw_oasis_p"},
+        {"MMBG_UtopiaLux", "utopiastadium_lux_p"},   {"MMBG_UtopiaSnow", "utopiastadium_snow_p"},
+        {"MMBG_ParkDay", "park_p"},                  {"MMBG_ParkSnowy", "park_snowy_p"},
+        {"MMBG_Halloween", "farm_hw_p"},             {"MMBG_HauntedStation", "haunted_trainstation_p"},
+        {"MMBG_Music", "music_p"},                   {"MMBG_Arc", "arc_standard_p"},
+        {"MMBG_Street", "street_p"},                 {"MMBG_ThrowbackHockey", "throwbackhockey_p"},
+    };
+    for (const auto& [key, map] : kMap)
+        if (id == key) return map;
+    return nullptr;
+}
+
+// "Park_Bman_P.upk" -> "map-previews/park_bman_p.jpg"
+std::string MapPreviewPath(std::string map) {
+    if (map.size() > 4 && map.compare(map.size() - 4, 4, ".upk") == 0) map.resize(map.size() - 4);
+    for (auto& ch : map) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    return "map-previews/" + map + ".jpg";
+}
+
+int MapGridColumns(float width, float scale) {
+    return width >= 700.f * scale ? 3 : (width >= 420.f * scale ? 2 : 1);
+}
+
+// Clickable arena card: the game's menu preview art with the name on a dark band.
+bool MapPreviewCard(const char* id, const ImRect& box, const platform::Texture& tex, const char* label, bool selected) {
+    const auto& m = theme::M();
+    const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+    auto* dl = ImGui::GetWindowDrawList();
+    const Interaction it = Interactive(id, box);
+    if (it.hovered) SetCursor(Cursor::Hand);
+    if (!it.visible) return it.pressed;
+
+    const float r = m.radiusMd;
+    if (tex.valid()) {
+        // Slightly dimmed at rest so hover and selection read clearly.
+        const int lum = static_cast<int>(205.f + 50.f * std::max(it.hover, selected ? 1.f : 0.f));
+        draw::ImageCover(dl, tex.id, tex.size, box, r, IM_COL32(lum, lum, lum, 255));
+    } else {
+        dl->AddRectFilled(box.Min, box.Max, c.surfaceRaised, r);
+    }
+
+    const float bandH = type::LineHeight(type::Role::BodyStrong) + m.md * 2.f;
+    const float fadeH = bandH * 0.8f;
+    const ImRect band(box.Min.x, box.Max.y - bandH, box.Max.x, box.Max.y);
+    dl->AddRectFilledMultiColor(ImVec2(box.Min.x, band.Min.y - fadeH), ImVec2(box.Max.x, band.Min.y),
+                                IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
+                                IM_COL32(0, 0, 0, 175), IM_COL32(0, 0, 0, 175));
+    dl->AddRectFilled(band.Min, band.Max, IM_COL32(0, 0, 0, 175), r, ImDrawFlags_RoundCornersBottom);
+
+    const float checkS = 20.f * scale;
+    const float textPad = m.md + 2.f * scale;
+    const float textW = std::max(0.f, band.GetWidth() - textPad * 2.f - (selected ? checkS + m.sm : 0.f));
+    const std::string name = draw::Truncate(type::Role::BodyStrong, label, textW);
+    draw::TextIn(dl, type::Role::BodyStrong, ImRect(band.Min.x + textPad, band.Min.y, band.Min.x + textPad + textW, band.Max.y),
+                 IM_COL32(255, 255, 255, 240), name.c_str(), draw::Align::Left);
+
+    if (selected) {
+        const ImVec2 cc(band.Max.x - textPad - checkS * 0.5f, band.GetCenter().y);
+        dl->AddCircleFilled(cc, checkS * 0.5f, c.accent, 24);
+        icons::DrawCentered(dl, icons::Icon::Check, cc, checkS * 0.62f, c.onAccent);
+        draw::RectOutline(dl, box, c.accent, r, 2.f * scale);
+    } else {
+        draw::RectOutline(dl, box, it.hover > 0.01f ? IM_COL32(255, 255, 255, static_cast<int>(30 + 50 * it.hover)) : c.borderSubtle,
+                          r, 1.f);
+    }
+    return it.pressed;
+}
 
 } // namespace
 
@@ -723,9 +806,9 @@ void MiscellaneousPage::DrawMatchMap(const ImRect& content, PageContext& context
         filtered.push_back(&item);
     }
 
-    const int columns = area.GetWidth() >= 520.f * scale ? 2 : 1;
+    const int columns = MapGridColumns(area.GetWidth(), scale);
     const float cellW = (area.GetWidth() - m.sm * (columns - 1)) / columns;
-    const float cellH = std::round(44.f * scale);
+    const float cellH = std::round(cellW * 0.5f);
     for (int i = 0; i < static_cast<int>(filtered.size()); ++i) {
         const auto& arena = *filtered[i];
         const int col = i % columns;
@@ -735,11 +818,8 @@ void MiscellaneousPage::DrawMatchMap(const ImRect& content, PageContext& context
                          area.Min.x + (cellW + m.sm) * col + cellW,
                          area.Min.y + (cellH + m.sm) * row + cellH);
         const bool selected = config.enabled && lowerStr(config.donor) == lowerStr(arena.file);
-        ButtonOptions opt;
-        opt.size = ButtonSize::Small;
-        opt.variant = selected ? ButtonVariant::Primary : ButtonVariant::Secondary;
         const std::string btnId = "##matchMap_" + arena.file;
-        if (Button(btnId.c_str(), box, arena.label.c_str(), opt)) {
+        if (MapPreviewCard(btnId.c_str(), box, context.Image(MapPreviewPath(arena.file)), arena.label.c_str(), selected)) {
             config.enabled = true;
             config.donor = arena.file;
             const std::string msg = "Selected " + arena.label + ". Applies on your next RocketSwap launch.";
@@ -806,9 +886,9 @@ void MiscellaneousPage::DrawLobby(const ImRect& content, PageContext& context) {
         filtered.push_back(&arena);
     }
 
-    const int columns = area.GetWidth() >= 520.f * scale ? 2 : 1;
+    const int columns = MapGridColumns(area.GetWidth(), scale);
     const float cellW = (area.GetWidth() - m.sm * (columns - 1)) / columns;
-    const float cellH = std::round(44.f * scale);
+    const float cellH = std::round(cellW * 0.5f);
     for (int i = 0; i < static_cast<int>(filtered.size()); ++i) {
         const auto& arena = *filtered[i];
         const int col = i % columns;
@@ -817,10 +897,10 @@ void MiscellaneousPage::DrawLobby(const ImRect& content, PageContext& context) {
                          area.Min.y + (cellH + m.sm) * row,
                          area.Min.x + (cellW + m.sm) * col + cellW,
                          area.Min.y + (cellH + m.sm) * row + cellH);
-        ButtonOptions option;
-        option.size = ButtonSize::Small;
-        option.variant = config.enabled && config.id == arena.id ? ButtonVariant::Primary : ButtonVariant::Secondary;
-        if (Button(arena.id, box, arena.label, option)) {
+        const char* preview = LobbyPreviewMap(arena.id);
+        const platform::Texture tex = preview ? context.Image(MapPreviewPath(preview)) : platform::Texture{};
+        const std::string cardId = std::string("##lobby_") + arena.id;
+        if (MapPreviewCard(cardId.c_str(), box, tex, arena.label, config.enabled && config.id == arena.id)) {
             config.enabled = true; config.extra = false; config.id = arena.id;
             const bool saved = svc->SetMainMenuBackground(config);
             PushToast(saved ? ToastTone::Success : ToastTone::Error, "Lobby",
