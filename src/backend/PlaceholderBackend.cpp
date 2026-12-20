@@ -5,6 +5,7 @@
 // is inspected and no network call is made. Each service is a straight
 // implementation of its contract in backend/Services.h, so swapping in the
 // real system later is a registration change.
+#include "app/Localization.h"
 #include "backend/Services.h"
 #include "backend/PreparedConfigFile.h"
 #include "backend/SessionFailure.h"
@@ -3324,6 +3325,104 @@ std::wstring HeroicInstallPath() {
     return {};
 }
 
+void ApplyGameLanguageConfig(const std::string& arguments) {
+    constexpr std::string_view prefix = "-language=";
+    const size_t pos = arguments.find(prefix);
+    if (pos == std::string::npos) return;
+    size_t end = pos + prefix.size();
+    while (end < arguments.size() && arguments[end] != ' ' && arguments[end] != '\t') ++end;
+    const std::string code = arguments.substr(pos + prefix.size(), end - (pos + prefix.size()));
+    if (code.empty() || !app::IsValidGameLanguageCode(code)) return;
+
+    std::vector<std::filesystem::path> documents;
+    wchar_t buf[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"USERPROFILE", buf, MAX_PATH) > 0)
+        documents.emplace_back(std::filesystem::path(buf) / L"Documents");
+    for (const wchar_t* var : {L"OneDrive", L"OneDriveConsumer", L"OneDriveCommercial"}) {
+        if (GetEnvironmentVariableW(var, buf, MAX_PATH) > 0)
+            documents.emplace_back(std::filesystem::path(buf) / L"Documents");
+    }
+    std::filesystem::path iniPath;
+    for (const auto& doc : documents) {
+        const auto candidate = doc / L"My Games" / L"Rocket League" / L"TAGame" / L"Config" / L"TAEngine.ini";
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(candidate, ec)) {
+            iniPath = candidate;
+            break;
+        }
+    }
+    if (iniPath.empty() && !documents.empty()) {
+        iniPath = documents.front() / L"My Games" / L"Rocket League" / L"TAGame" / L"Config" / L"TAEngine.ini";
+    }
+    if (iniPath.empty()) return;
+
+    try {
+        std::string content;
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(iniPath, ec)) {
+            std::ifstream in(iniPath, std::ios::binary);
+            content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            // Skip UTF-16 INI files safely rather than corrupting their encoding.
+            if (content.size() >= 2 &&
+                ((static_cast<unsigned char>(content[0]) == 0xFF && static_cast<unsigned char>(content[1]) == 0xFE) ||
+                 (static_cast<unsigned char>(content[0]) == 0xFE && static_cast<unsigned char>(content[1]) == 0xFF))) {
+                return;
+            }
+        }
+        std::vector<std::string> lines;
+        std::istringstream iss(content);
+        std::string line;
+        while (std::getline(iss, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            lines.push_back(std::move(line));
+        }
+
+        const std::string desired = "Language=" + code;
+        bool inEngineSection = false;
+        bool foundEngineSection = false;
+        bool replaced = false;
+        size_t engineInsertPos = lines.size();
+        for (size_t i = 0; i < lines.size(); ++i) {
+            std::string trimmed = lines[i];
+            while (!trimmed.empty() && (trimmed.front() == ' ' || trimmed.front() == '\t')) trimmed.erase(trimmed.begin());
+            while (!trimmed.empty() && (trimmed.back() == ' ' || trimmed.back() == '\t')) trimmed.pop_back();
+            if (!trimmed.empty() && trimmed.front() == '[' && trimmed.back() == ']') {
+                if (inEngineSection) {
+                    engineInsertPos = i;
+                    inEngineSection = false;
+                }
+                if (_stricmp(trimmed.c_str(), "[Engine.Engine]") == 0) {
+                    inEngineSection = true;
+                    foundEngineSection = true;
+                }
+            } else if (inEngineSection && trimmed.size() >= 9 && _strnicmp(trimmed.c_str(), "Language=", 9) == 0) {
+                lines[i] = desired;
+                replaced = true;
+                break;
+            }
+        }
+        if (!replaced) {
+            if (foundEngineSection) {
+                lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(engineInsertPos), desired);
+            } else {
+                if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
+                lines.emplace_back("[Engine.Engine]");
+                lines.push_back(desired);
+            }
+        }
+        std::filesystem::create_directories(iniPath.parent_path(), ec);
+        auto tmpPath = iniPath;
+        tmpPath += L".rocketswap.tmp";
+        {
+            std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+            for (const auto& l : lines) out << l << "\r\n";
+            out.close();
+            if (!out) { std::filesystem::remove(tmpPath, ec); return; }
+        }
+        MoveFileExW(tmpPath.c_str(), iniPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    } catch (...) {}
+}
+
 std::filesystem::path IntroLogoRoot() {
     wchar_t local[MAX_PATH]{};
     return GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)
@@ -3878,6 +3977,9 @@ public:
                 }
                 nameProxyArmed = true;
             }
+        }
+        if (!arguments.empty()) {
+            ApplyGameLanguageConfig(arguments);
         }
         const wchar_t* target = platform == LaunchPlatform::Steam
                                     ? L"steam://rungameid/252950"

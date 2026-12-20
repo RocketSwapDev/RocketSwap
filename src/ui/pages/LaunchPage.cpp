@@ -287,8 +287,10 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 // One game folder for the whole attempt: preparation and its
                 // rollback both use this copy, never a later re-read.
                 const auto gameRoot = std::make_shared<std::string>();
+                const std::string gameLangCode = context.state->preferences.gameLanguageCode;
+                const std::string launchArgs = gameLangCode.empty() ? std::string{} : ("-language=" + gameLangCode);
                 launchTask_ = std::async(std::launch::async,
-                    [titles, launcher, swaps, gameService, assets, platform, launchWithJoyToKey,failureReported,gameRoot] {
+                    [titles, launcher, swaps, gameService, assets, platform, launchWithJoyToKey,failureReported,gameRoot,launchArgs] {
                     return backend::PrepareLaunch(
                         [titles] { return titles->StartPreparedProxy() ? std::string{} : titles->LastError(); },
                         [swaps, gameService, assets, platform, gameRoot] {
@@ -377,12 +379,12 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             if (session.first && session.second.find("[RS-S08]") != std::string::npos)
                                 LogWarning("Items", session.second);
                             return session; },
-                        [launcher,swaps,platform,launchWithJoyToKey] {
+                        [launcher,swaps,platform,launchWithJoyToKey,launchArgs] {
                             if (launchWithJoyToKey && !launcher->RestartJoyToKey())
                                 return std::make_pair(false, launcher->LastError());
                             if (!swaps->VerifyEquipped())
                                 return std::make_pair(false, "Equipped swaps changed during launch preparation: " + swaps->LastError());
-                            const bool ok=launcher->Launch(platform,{});
+                            const bool ok=launcher->Launch(platform,launchArgs);
                             return std::make_pair(ok,ok ? std::string{} : launcher->LastError()); },
                         [titles,swaps,gameService,assets,gameRoot] {
                             titles->StopPreparedProxy();

@@ -644,6 +644,39 @@ void SettingsPage::DrawLanguageSettings(ImRect& area, PageContext& context) {
                   "Navigation and core application actions were translated immediately.");
     }
     SkipTop(area, m.x4l);
+
+    const char* gameLangDesc =
+        "Override Rocket League's in-game language when launching through RocketSwap. "
+        "Passes -language=<CODE> on Steam and updates TAEngine.ini on Epic/Heroic (applies on next launch).";
+    SectionHeading(TakeTop(area, SectionHeadingHeight("Rocket League language", gameLangDesc, area.GetWidth()) + m.lg),
+                   "Rocket League language", gameLangDesc);
+    ImRect gamePanel = TakeTop(area, m.rowHeight + m.md * 2.0f); Surface(gamePanel);
+    ImRect gameRow = Inset(gamePanel, 0.0f, m.md);
+    const auto& gameOptions = app::GameLanguageOptions();
+    static std::vector<std::string> gameLabels;
+    if (gameLabels.empty()) {
+        gameLabels.reserve(gameOptions.size());
+        for (const auto& opt : gameOptions) gameLabels.push_back(opt.label);
+    }
+    int selectedGameLang = 0;
+    for (size_t i = 0; i < gameOptions.size(); ++i) {
+        if (gameOptions[i].code == preferences.gameLanguageCode) {
+            selectedGameLang = static_cast<int>(i);
+            break;
+        }
+    }
+    DropdownOptions gameDropOptions;
+    gameDropOptions.maxMenuHeight = std::round(280.0f * scale);
+    if (Dropdown("##gameLanguage",
+                 ListRow(gameRow, "In-game language", nullptr, std::round(270.0f * scale)),
+                 gameLabels, selectedGameLang, gameDropOptions)) {
+        preferences.gameLanguageCode = gameOptions[static_cast<size_t>(selectedGameLang)].code;
+        PushToast(ToastTone::Success, "Game language updated",
+                  preferences.gameLanguageCode.empty()
+                      ? "Rocket League will use your launcher's default language on next launch."
+                      : ("Rocket League will launch in " + gameOptions[static_cast<size_t>(selectedGameLang)].label + "."));
+    }
+    SkipTop(area, m.x4l);
 }
 
 void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {

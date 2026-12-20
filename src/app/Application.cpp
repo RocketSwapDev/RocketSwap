@@ -89,6 +89,8 @@ void LoadPreferences(Preferences& p) {
         p.automaticCertificateRemoval = j.value("automaticCertificateRemoval", false);
         p.ownedInventorySynced = j.value("ownedInventorySynced", false);
         p.languageIndex = std::clamp(j.value("language", p.languageIndex), 0, static_cast<int>(LanguageNames().size()) - 1);
+        const std::string storedGameLang = j.value("gameLanguage", std::string{});
+        p.gameLanguageCode = IsValidGameLanguageCode(storedGameLang) ? storedGameLang : std::string{};
     } catch (...) {}
 }
 
@@ -100,6 +102,7 @@ void SavePreferences(const Preferences& p) {
             {"accentColor",p.accentId},{"surface",static_cast<int>(p.surface)},{"themePreset","deep-dark"},
             {"uiScale",1},{"reduceMotion",false},{"showTooltips",true},
             {"language",p.languageIndex},
+            {"gameLanguage",p.gameLanguageCode},
             {"animatedBackground",p.animatedBackground},
             {"backgroundOptionsVersion",6},
             {"ownedInventorySynced",p.ownedInventorySynced},
@@ -799,6 +802,7 @@ int Application::Run() {
     int savedBackground = state_.preferences.animatedBackground;
     bool savedPresencePreference=state_.preferences.discordRichPresence;
     bool savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+    std::string savedGameLanguage = state_.preferences.gameLanguageCode;
     auto nextBackgroundFrame = std::chrono::steady_clock::time_point{};
     while (window_.PumpMessages()) {
         // Error reports read the game folder from this copy, never from the UI state.
@@ -809,12 +813,14 @@ int Application::Run() {
         if(savedPresencePreference!=state_.preferences.discordRichPresence
             || savedCertificatePreference!=state_.preferences.automaticCertificateRemoval
             || savedAccent != state_.preferences.accentId
-            || savedBackground != state_.preferences.animatedBackground) {
+            || savedBackground != state_.preferences.animatedBackground
+            || savedGameLanguage != state_.preferences.gameLanguageCode) {
             SavePreferences(state_.preferences);
             savedAccent = state_.preferences.accentId;
             savedBackground = state_.preferences.animatedBackground;
             savedPresencePreference=state_.preferences.discordRichPresence;
             savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+            savedGameLanguage = state_.preferences.gameLanguageCode;
         }
         ui::PollHelperErrors();
         GameFpsOverlay::Instance().Tick();

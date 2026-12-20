@@ -53,6 +53,7 @@ struct Preferences {
     theme::Surface surface = theme::Surface::Midnight;
     int uiScaleIndex = 1;  // 0: 90%, 1: 100%, 2: 110%, 3: 125%
     int languageIndex = 0;
+    std::string gameLanguageCode;  // Empty = Launcher default; otherwise INT, FRA, DEU, etc.
     int animatedBackground = 3;  // persisted index in AnimatedBackgroundNames()
     bool reduceMotion = false;
     bool showTooltips = true;

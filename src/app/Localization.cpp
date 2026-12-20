@@ -206,4 +206,32 @@ const std::vector<std::string>& LanguageNames() {
     return names;
 }
 
+const std::vector<GameLanguageOption>& GameLanguageOptions() {
+    static const std::vector<GameLanguageOption> options = {
+        {"",    "Launcher default"},
+        {"INT", "English (INT)"},
+        {"FRA", "Français (FRA)"},
+        {"DEU", "Deutsch (DEU)"},
+        {"ESN", "Español - España (ESN)"},
+        {"ESM", "Español - Latinoamérica (ESM)"},
+        {"ITA", "Italiano (ITA)"},
+        {"PTB", "Português - Brasil (PTB)"},
+        {"NLD", "Nederlands (NLD)"},
+        {"POL", "Polski (POL)"},
+        {"RUS", "Русский (RUS)"},
+        {"TRK", "Türkçe (TRK)"},
+        {"JPN", "日本語 (JPN)"},
+        {"KOR", "한국어 (KOR)"},
+    };
+    return options;
+}
+
+bool IsValidGameLanguageCode(const std::string& code) {
+    if (code.empty()) return true;
+    for (const auto& opt : GameLanguageOptions()) {
+        if (opt.code == code) return true;
+    }
+    return false;
+}
+
 }  // namespace rs::app
