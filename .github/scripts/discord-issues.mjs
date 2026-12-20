@@ -208,7 +208,7 @@ function updatedEmbed(embed, labels) {
     // Legacy GitHub opening notices already use the description for the issue body.
     card.description = embed.description;
     card.fields = (fields || []).filter(f => f.name !== 'GitHub labels');
-    if (tags) card.fields.unshift({ name: 'GitHub labels', value: tags });
+    if (tags) card.fields.unshift({ name: 'GitHub labels', value: tags, inline: false });
     if (!card.fields.length) delete card.fields;
   }
   return card;
@@ -228,8 +228,11 @@ async function refreshCard(number, id, labels, dryRun) {
     throw new Error('Discord card mismatch for issue #' + number);
   }
   const next = updatedEmbed(old, labels);
+  // Discord can add inline: false and reorder field properties when saving legacy cards.
   const sameTags = embed => (embed.description || '') === (next.description || '') &&
-    JSON.stringify(embed.fields || []) === JSON.stringify(next.fields || []);
+    (embed.fields?.length || 0) === (next.fields?.length || 0) &&
+    (embed.fields || []).every((field, i) => field.name === next.fields[i].name &&
+      field.value === next.fields[i].value && Boolean(field.inline) === Boolean(next.fields[i].inline));
   if (sameTags(old) || dryRun) return;
   const result = await discord(path, { embeds: [next], allowed_mentions: { parse: [] } }, {}, 'PATCH');
   const saved = await result.json();
