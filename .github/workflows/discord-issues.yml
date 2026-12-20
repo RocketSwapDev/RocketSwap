@@ -80,17 +80,15 @@ jobs:
             if (action === 'reopened') return ['🟠  Reopened', 0xf59e0b];
             // Only a merged PR from this close event can supply a completion link.
             if (reason === 'completed' && pr) return ['🟣  Completed in #' + pr.number, 0x8957e5];
-            switch (reason) {
-              case 'not_planned': return ['⚪  Not planned', 0x94a3b8];
-              case 'duplicate':   return ['🔁  Duplicate', 0x64748b];
-              default:            return ['⚪  Closed', 0x94a3b8];
-            }
+            return ['⚪  Closed', 0x94a3b8];
           }
 
           function issueCard({ action, issue, sender }, pr = null) {
             const [status, color] = style(action, issue.state_reason, pr);
             const complete = action === 'closed' && issue.state_reason === 'completed' && !!pr;
             const verb = complete ? 'Completed' : { opened: 'Opened', reopened: 'Reopened', closed: 'Closed' }[action];
+            const detail = action === 'closed' && !complete
+              ? { not_planned: '   ·   Not planned', duplicate: '   ·   Duplicate' }[issue.state_reason] : '';
             const date = action === 'closed' ? issue.closed_at :
               action === 'opened' ? issue.created_at : issue.updated_at;
             const header = [status, 'Issue #' + issue.number];
@@ -112,7 +110,7 @@ jobs:
               embeds: [{
                 color, author: { name: header.join('   ·   '), url: complete ? pr?.url : undefined },
                 title, url: issue.html_url,
-                footer: { text: verb + ' by ' + sender.login, icon_url: sender.avatar_url },
+                footer: { text: verb + ' by ' + sender.login + (detail || ''), icon_url: sender.avatar_url },
                 timestamp: date || issue.updated_at
               }]
             };
@@ -142,11 +140,11 @@ jobs:
             if (target.channel_id !== '1578609384152633406' || target.guild_id !== '1503609552778825728') {
               throw new Error('Unexpected Discord destination.');
             }
-            for (const [reason, expected] of [['completed', 'Closed'], ['not_planned', 'Not planned'],
-                ['duplicate', 'Duplicate'], [null, 'Closed']]) {
+            for (const reason of ['completed', 'not_planned', 'duplicate', null]) {
               const sample = issueCard({ action: 'closed', issue: { number: 1, title: 'Example',
                 state_reason: reason }, sender: { login: 'example' } });
-              assert.ok(sample.embeds[0].author.name.includes(expected));
+              assert.ok(sample.embeds[0].author.name.includes('Closed'));
+              assert.ok(sample.embeds[0].footer.text.startsWith('Closed by'));
             }
             const example = { number: 64, title: 'Example', state_reason: 'completed',
               closed_at: '2026-12-20T02:40:36Z' };
