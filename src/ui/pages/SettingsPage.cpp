@@ -6,6 +6,7 @@
 #include "backend/GameInstallPath.h"
 #include "backend/EpicGameInstall.h"
 #include "backend/SaveHelperVersion.h"
+#include "app/HolidayEvent.h"
 #include "ui/ConsoleLog.h"
 #include <array>
 #include <cmath>
@@ -546,7 +547,10 @@ void SettingsPage::DrawAbout(ImRect& area, PageContext& context) {
 
         const float mark = std::round(48.0f * scale);
         const ImRect markBox = LeftCenter(inner, ImVec2(mark, mark));
-        const platform::Texture logo = context.Image("images/logo.png");
+        platform::Texture logo = app::HolidayEvent::IsChristmasSeason()
+            ? context.Image("images/logo-christmas.png")
+            : platform::Texture{};
+        if (!logo.valid()) logo = context.Image("images/logo.png");
         if (logo.valid()) {
             draw::ImageCover(dl, logo.id, logo.size, markBox, m.radiusMd);
         } else {

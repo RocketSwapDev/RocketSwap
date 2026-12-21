@@ -201,7 +201,17 @@ void Shell::DrawWindowChrome(const ImRect& bounds) {
     draw::HDivider(dl, bounds.Min.x, bounds.Max.x, bounds.Max.y - m.borderWidth, c.borderSubtle);
 
     {
-        const float textX = bounds.Min.x + m.lg;
+        float textX = bounds.Min.x + m.lg;
+        if (app::HolidayEvent::IsChristmasSeason()) {
+            const platform::Texture seasonalLogo = context_.Image("images/logo-christmas.png");
+            if (seasonalLogo.valid()) {
+                const float iconSize = std::round(18.0f * scale);
+                const float iconY = std::round((bounds.Min.y + bounds.Max.y - iconSize) * 0.5f);
+                draw::ImageContain(dl, seasonalLogo.id, seasonalLogo.size,
+                                   ImRect(textX, iconY, textX + iconSize, iconY + iconSize));
+                textX += iconSize + m.sm;
+            }
+        }
         const float rocketW = type::Measure(type::Role::BodyStrong, "Rocket").x;
         draw::TextIn(dl, type::Role::BodyStrong,
                      ImRect(textX, bounds.Min.y, textX + rocketW, bounds.Max.y),

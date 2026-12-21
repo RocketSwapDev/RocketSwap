@@ -19,6 +19,7 @@ namespace rs::platform {
 struct WindowConfig {
     std::wstring title = L"RocketSwap";
     std::wstring className = L"RocketSwapShell";
+    std::wstring iconPath;  // Optional .ico override for window/taskbar/tray icons
     int width = 1440;
     int height = 900;
     int minWidth = 940;
@@ -81,6 +82,8 @@ private:
     int FrameThickness() const;
 
     HWND hwnd_ = nullptr;
+    HICON customIconBig_ = nullptr;
+    HICON customIconSmall_ = nullptr;
     std::wstring className_;
     WindowConfig config_;
     float dpiScale_ = 1.0f;

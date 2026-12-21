@@ -39,6 +39,12 @@ bool HolidayEvent::IsActive() {
     return ymd >= 20261218 && ymd <= 20270105;
 }
 
+bool HolidayEvent::IsChristmasSeason() {
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    return st.wMonth == 12 || (st.wMonth == 1 && st.wDay <= 5);
+}
+
 void HolidayEvent::Initialize(std::filesystem::path stateFile) {
     stateFile_ = stateFile.empty() ? DefaultHolidayStateFile() : std::move(stateFile);
     autoChecked_ = false;

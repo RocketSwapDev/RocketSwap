@@ -177,7 +177,8 @@ bool DrawHolidayEventModal(app::HolidayEvent& event, PageContext& context, bool 
         "Duplicate rebate: 25% +1 spin, 1% +3 spins. Voluntary community thank-you perk for "
         "cosmetic Discord roles & in-game titles only.";
 
-    const float accentBarH = 3.0f * scale;
+    const platform::Texture bannerTex = context.Image("images/holiday-banner.png");
+    const float bannerH = bannerTex.valid() ? std::round(108.0f * scale) : (3.0f * scale);
     const float introH = draw::TextWrappedHeight(type::Role::Body, innerW, intro);
     const float spinPillH = 28.0f * scale;
     const float subheadH = type::LineHeight(type::Role::Caption);
@@ -192,7 +193,7 @@ bool DrawHolidayEventModal(app::HolidayEvent& event, PageContext& context, bool 
     const float progressH = 6.0f * scale;
     const float countdownBlockH = locked ? (m.lg + countdownCaptionH + m.xs + progressH) : 0.0f;
 
-    const float bodyHeight = accentBarH + m.md + introH +
+    const float bodyHeight = bannerH + m.md + introH +
                              m.md + spinPillH +
                              m.lg + subheadH + m.xs + tierCardH +
                              m.lg + subheadH + m.xs + reindeerGridH +
@@ -217,15 +218,20 @@ bool DrawHolidayEventModal(app::HolidayEvent& event, PageContext& context, bool 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     ImRect body = frame.body;
 
-    // Festive red -> gold -> green accent strip
-    const ImRect accentBar = TakeTop(body, accentBarH);
-    const float midX = (accentBar.Min.x + accentBar.Max.x) * 0.5f;
-    dl->AddRectFilledMultiColor(accentBar.Min, ImVec2(midX, accentBar.Max.y),
-                                HexCol(0xEF4444u), HexCol(0xFACC15u),
-                                HexCol(0xFACC15u), HexCol(0xEF4444u));
-    dl->AddRectFilledMultiColor(ImVec2(midX, accentBar.Min.y), accentBar.Max,
-                                HexCol(0xFACC15u), HexCol(0x22C55Eu),
-                                HexCol(0x22C55Eu), HexCol(0xFACC15u));
+    // Festive seasonal header banner (falls back to red -> gold -> green accent strip)
+    const ImRect bannerRect = TakeTop(body, bannerH);
+    if (bannerTex.valid()) {
+        draw::ImageCover(dl, bannerTex.id, bannerTex.size, bannerRect, m.radiusMd);
+        draw::RectOutline(dl, bannerRect, HexCol(0xFACC15u, 90), m.radiusMd);
+    } else {
+        const float midX = (bannerRect.Min.x + bannerRect.Max.x) * 0.5f;
+        dl->AddRectFilledMultiColor(bannerRect.Min, ImVec2(midX, bannerRect.Max.y),
+                                    HexCol(0xEF4444u), HexCol(0xFACC15u),
+                                    HexCol(0xFACC15u), HexCol(0xEF4444u));
+        dl->AddRectFilledMultiColor(ImVec2(midX, bannerRect.Min.y), bannerRect.Max,
+                                    HexCol(0xFACC15u), HexCol(0x22C55Eu),
+                                    HexCol(0x22C55Eu), HexCol(0xFACC15u));
+    }
     SkipTop(body, m.md);
 
     // Event description

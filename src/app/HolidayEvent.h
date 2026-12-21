@@ -11,7 +11,12 @@ namespace rs::app {
 // close lock, and can be reopened anytime via the top Christmas event banner.
 class HolidayEvent {
 public:
+    // True during the Holiday '26 Roles & Reindeer Wheel event (Dec 18, 2026 - Jan 5, 2027).
     static bool IsActive();
+
+    // True every year from December 1 through January 5 (inclusive);
+    // automatically reverts to standard branding on January 6.
+    static bool IsChristmasSeason();
 
     // stateFile stores whether the automatic first-launch popup has been shown;
     // an empty path uses %LOCALAPPDATA%\RocketSwapRS\holiday-2026-seen.txt.
