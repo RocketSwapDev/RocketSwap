@@ -142,17 +142,31 @@ class LobbyTests(unittest.TestCase):
         self.assertEqual(vm.broadcasts,1)
 
     def test_wire_missing_malformed_rejected_and_explicit_default(self):
+        from datetime import datetime
+        summer = datetime(2026, 7, 1)
+        christmas = datetime(2026, 12, 25)
+        jan5 = datetime(2027, 1, 5)
+        jan6 = datetime(2027, 1, 6)
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); path=root/'title-swaps.json'
-            self.assertEqual(lobby.wire(root),'')
-            for value in ([],None,{}, {'MainMenuBackground':[]},
+            self.assertEqual(lobby.wire(root, now=summer),'')
+            self.assertEqual(lobby.wire(root, now=jan6),'')
+            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
+            self.assertEqual(lobby.wire(root, now=jan5), lobby.SEASONAL_CHRISTMAS_ARENA)
+            for value in ([],None, {'MainMenuBackground':[]},
                           {'MainMenuBackground':{'Enabled':True,'ID':'MMBG_Unknown'}}):
-                path.write_text(json.dumps(value)); self.assertEqual(lobby.wire(root),'')
+                path.write_text(json.dumps(value)); self.assertEqual(lobby.wire(root, now=summer),'')
+                self.assertEqual(lobby.wire(root, now=christmas),'')
+            path.write_text(json.dumps({}))
+            self.assertEqual(lobby.wire(root, now=summer),'')
+            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
             path.write_text(json.dumps({'MainMenuBackground':{'Enabled':True,'ID':lobby.ARENAS[0]}}))
-            self.assertEqual(lobby.wire(root),lobby.ARENAS[0])
+            self.assertEqual(lobby.wire(root, now=summer),lobby.ARENAS[0])
             (root/'Profiles').mkdir(); explicit=root/'Profiles/lobby.json'
-            explicit.write_text('{"Enabled":false}'); self.assertEqual(lobby.wire(root),'MMBG_Default')
-            explicit.write_text('broken'); self.assertEqual(lobby.wire(root),'')
+            explicit.write_text('{"Enabled":false}')
+            self.assertEqual(lobby.wire(root, now=summer),'MMBG_Default')
+            self.assertEqual(lobby.wire(root, now=christmas),'MMBG_Default')
+            explicit.write_text('broken'); self.assertEqual(lobby.wire(root, now=christmas),'')
 
 
 if __name__ == '__main__': unittest.main()

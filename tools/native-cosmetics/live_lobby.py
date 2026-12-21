@@ -49,17 +49,36 @@ SUPPORTED_FUNCTION_HASHES = frozenset({
 })
 
 
-def wire(root):
-    """A missing/malformed config is not a request to reset an open lobby."""
+SEASONAL_CHRISTMAS_ARENA = 'MMBG_UtopiaSnow'
+
+
+def is_christmas_season(now=None):
+    from datetime import datetime
+    current = datetime.now() if now is None else now
+    return current.month == 12 or (current.month == 1 and current.day <= 5)
+
+
+def wire(root, now=None):
+    """A missing/malformed config is not a request to reset an open lobby.
+
+    During Christmas season (Dec 1 - Jan 5), users with no saved lobby preference
+    automatically receive Utopia Coliseum (Snowy) with zero extra launch time.
+    """
     import json
     try:
         path = root / 'Profiles/lobby.json'
         separate = path.exists()
-        if not separate: path = root / 'title-swaps.json'
+        if not separate:
+            path = root / 'title-swaps.json'
+            if not path.exists():
+                return SEASONAL_CHRISTMAS_ARENA if is_christmas_season(now) else ''
         if path.stat().st_size > 2 * 1024 * 1024: return ''
         config = json.loads(path.read_text('utf-8'))
         if not isinstance(config, dict): return ''
-        if not separate: config = config['MainMenuBackground']
+        if not separate:
+            if 'MainMenuBackground' not in config:
+                return SEASONAL_CHRISTMAS_ARENA if is_christmas_season(now) else ''
+            config = config['MainMenuBackground']
         if not isinstance(config, dict): return ''
         if not isinstance(config.get('Enabled'), bool): return ''
         arena = config.get('ID') if config['Enabled'] else 'MMBG_Default'
