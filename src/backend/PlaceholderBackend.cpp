@@ -1723,6 +1723,10 @@ public:
     }
     bool SetMainMenuBackground(const MainMenuBackgroundConfig& config) override {
         std::lock_guard lock(catalogOperationMutex_);
+        if (rs::app::HolidayEvent::IsChristmasLobbyActive()) {
+            lastError_ = "Lobby is locked while Christmas Branding (Intro + Lobby) is active. Switch to Intro only or Off first.";
+            return false;
+        }
         if (config.enabled && !SupportedLobbyBackground(config.id, config.extra && ExtraLobbyReady())) {
             lastError_ = "This arena has no working lobby loading path in this Rocket League version.";
             return false;
@@ -1730,12 +1734,6 @@ public:
         const auto previous = mainMenuBackground_;
         mainMenuBackground_ = config;
         if (SavePrepared()) {
-            // If user explicitly resets lobby to Default in Miscellaneous while
-            // Christmas Branding has Intro + Lobby active, downgrade to IntroOnly
-            // so their explicit Default choice takes effect immediately.
-            if (!config.enabled && rs::app::HolidayEvent::IsChristmasLobbyActive()) {
-                rs::app::HolidayEvent::SaveChristmasBranding(rs::app::ChristmasBrandingMode::IntroOnly);
-            }
             // Preserve explicit default requests even when the catalog is empty.
             const nlohmann::json live{{"Enabled", config.enabled}, {"ID", config.id}};
             std::error_code folderError;

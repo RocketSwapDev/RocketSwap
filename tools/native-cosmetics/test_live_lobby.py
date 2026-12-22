@@ -175,10 +175,12 @@ class LobbyTests(unittest.TestCase):
             (root/'Profiles').mkdir(); explicit=root/'Profiles/lobby.json'
             explicit.write_text('{"Enabled":false}')
             self.assertEqual(lobby.wire(root, now=summer),'MMBG_Default')
-            # Custom lobby in Profiles/lobby.json overrides Christmas lobby.
+            # Christmas Branding (Intro + Lobby) takes priority over saved Profiles/lobby.json,
+            # and switching back to Intro only / Off resumes the saved lobby.
             branding.write_text(json.dumps({'mode':2,'enabledOffSeason':False,'hadLobby':True}))
-            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
             explicit.write_text(json.dumps({'Enabled':True,'ID':'MMBG_Beach'}))
+            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
+            branding.write_text(json.dumps({'mode':1,'enabledOffSeason':False,'hadLobby':True}))
             self.assertEqual(lobby.wire(root, now=christmas), 'MMBG_Beach')
             explicit.write_text('broken'); self.assertEqual(lobby.wire(root, now=christmas),'')
 

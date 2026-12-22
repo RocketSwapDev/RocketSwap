@@ -81,38 +81,31 @@ def wire(root, now=None):
     """A missing/malformed config is not a request to reset an open lobby.
 
     When the user opts into Christmas Branding ("Intro branding + Lobby"),
-    automatically uses Utopia Coliseum (Snowy) unless a custom lobby is
-    explicitly enabled in Miscellaneous. Auto-reverts on Jan 6 unless
-    enabled off-season in Settings -> Theme.
+    Utopia Coliseum (Snowy) takes priority over saved lobby settings until
+    switched to Intro only / Off (or auto-reverted on Jan 6).
     """
     import json
     christmas_lobby, had_christmas_lobby = _christmas_branding_state(root, now)
+    if christmas_lobby:
+        return SEASONAL_CHRISTMAS_ARENA
     try:
         path = root / 'Profiles/lobby.json'
         separate = path.exists()
         if not separate:
             path = root / 'title-swaps.json'
             if not path.exists():
-                if christmas_lobby:
-                    return SEASONAL_CHRISTMAS_ARENA
                 return 'MMBG_Default' if had_christmas_lobby else ''
         if path.stat().st_size > 2 * 1024 * 1024: return ''
         config = json.loads(path.read_text('utf-8'))
         if not isinstance(config, dict): return ''
         if not separate:
             if 'MainMenuBackground' not in config:
-                if christmas_lobby:
-                    return SEASONAL_CHRISTMAS_ARENA
                 return 'MMBG_Default' if had_christmas_lobby else ''
             config = config['MainMenuBackground']
         if not isinstance(config, dict): return ''
         if not isinstance(config.get('Enabled'), bool): return ''
-        if config['Enabled']:
-            arena = config.get('ID')
-            return arena if arena in ARENAS or arena == 'MMBG_Default' else ''
-        if christmas_lobby:
-            return SEASONAL_CHRISTMAS_ARENA
-        return 'MMBG_Default'
+        arena = config.get('ID') if config['Enabled'] else 'MMBG_Default'
+        return arena if arena in ARENAS or arena == 'MMBG_Default' else ''
     except (OSError, ValueError, KeyError, TypeError):
         return ''
 

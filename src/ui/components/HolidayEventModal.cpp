@@ -499,7 +499,7 @@ bool DrawChristmasBrandingModal(app::ChristmasBrandingPrompt& prompt, PageContex
             app::ChristmasBrandingMode::IntroAndLobby,
             "Intro branding + Lobby",
             "RECOMMENDED",
-            "Includes everything in Intro branding only, plus sets your Rocket League main menu lobby to Utopia Coliseum (Snowy) with zero extra launch time (you can still choose any other lobby in Miscellaneous).",
+            "Includes everything in Intro branding only, plus sets your Rocket League main menu lobby to Utopia Coliseum (Snowy) with zero extra launch time (switch to Intro only or Off anytime to pick another lobby).",
             0x22C55Eu
         },
     };
