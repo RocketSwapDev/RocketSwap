@@ -34,7 +34,7 @@ RocketSwap runs on your PC with your user's rights and changes game files and th
 - **Files:** a helper writing, deleting or replacing files outside the Rocket League folder and RocketSwap's own folders.
 - **Archives and imports:** a crafted workshop map, texture pack, preset, sound or repair archive that makes RocketSwap write outside its target folder, run code, or crash in a way an attacker controls.
 - **Local channels:** another program on the same PC using RocketSwap's local game bridge or helpers to make it do something the user didn't ask for.
-- **Privacy:** error reports, logs or the Console showing file paths, account names or IDs that they're meant to leave out.
+- **Privacy:** error reports, logs or the Console showing file paths, account names or IDs that they're meant to leave out. RocketSwap's access revocation check (`GET /access/ban-hashes`) only downloads salted SHA-256 hashes and evaluates locally — it never uploads Discord, Epic, or Steam identifiers.
 
 **Not security problems** (open a normal issue instead):
 

@@ -14,6 +14,7 @@
 #include "backend/MatchMap.h"
 #include "backend/WorkshopSlots.h"
 #include "app/SpecialTitles.h"
+#include "app/AccessPolicy.h"
 #include "app/HolidayEvent.h"
 #include "backend/RLBotService.h"
 #include "update/GameKeys.h"
@@ -524,6 +525,7 @@ bool Application::Initialize() {
     // Fetch or refresh the signed game keys in the background. Detached so that
     // closing RocketSwap never waits for the network; launch checks them again.
     std::thread([assets = std::filesystem::path(assetsDir_)] { update::EnsureGameKeys(assets); }).detach();
+    AccessPolicy::Instance().Start();
     SpecialTitles::Instance().Start();
     WorkshopOverlay::Instance().SetCatalog(backend_->hub().workshop);
 
@@ -882,6 +884,7 @@ void Application::Shutdown() {
     // on the user's profile after the app is gone.
     discordPresence_.SetEnabled(false);
     SpecialTitles::Instance().Stop();
+    AccessPolicy::Instance().Stop();
     {
         std::string rlbotErr;
         backend::RLBotRunner::Instance().StopMatch(rlbotErr);

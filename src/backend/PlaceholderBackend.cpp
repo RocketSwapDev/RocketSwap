@@ -27,6 +27,7 @@
 #include "backend/HelperLaunchError.h"
 #include "backend/GameInstallPath.h"
 #include "backend/EpicGameInstall.h"
+#include "app/AccessPolicy.h"
 #include "app/HolidayEvent.h"
 #include "ui/ConsoleLog.h"
 #include "ui/PublicError.h"
@@ -3616,6 +3617,10 @@ public:
     }
     bool Launch(LaunchPlatform platform, const std::string& arguments) override {
         lastError_.clear();
+        if (rs::app::AccessPolicy::Instance().IsRevoked()) {
+            lastError_ = "Your access to RocketSwap has been revoked.";
+            return false;
+        }
         if (!EnsureSessionRecovery(lastError_)) return false;
         if (ProcessRunning(L"RocketLeague.exe")) {
             lastError_ = "Rocket League is already running.";

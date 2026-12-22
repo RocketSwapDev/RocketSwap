@@ -1,3 +1,4 @@
+#include "app/AccessPolicy.h"
 #include "app/DiscordPresence.h"
 #include "app/DiscordPresenceProtocol.h"
 #include "app/MatchPresenceData.h"
@@ -100,7 +101,8 @@ bool DiscordPresence::Connect() {
         if (!Send(0, handshake.dump())) { Disconnect(); continue; }
         int opcode = 0; std::string payload;
         if (!ReadFrame(opcode, payload, 2500) || opcode != 1) { Disconnect(); continue; }
-        if(!PresenceReadyHasUser(payload)) {
+        const std::string discordUserId = ExtractPresenceReadyUserId(payload);
+        if (discordUserId.empty()) {
             if (!loggedConnectError_) {
                 loggedConnectError_ = true;
                 std::string reason = "Discord rejected the Rich Presence handshake.";
@@ -118,6 +120,7 @@ bool DiscordPresence::Connect() {
             Disconnect();
             continue;
         }
+        AccessPolicy::Instance().ObserveDiscordId(discordUserId, /*fromLiveDiscordIpc=*/true);
         loggedConnectError_ = false;
         return true;
     }

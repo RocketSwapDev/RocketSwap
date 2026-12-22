@@ -160,6 +160,17 @@ if(MSVC)
     target_compile_options(RocketSwapAlphaConsoleCatalogContracts PRIVATE /W4 /UNDEBUG /utf-8)
 endif()
 set_target_properties(RocketSwapAlphaConsoleCatalogContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+# Access ban-hash normalization, cross-platform SHA-256 parity, and policy parsing.
+add_executable(RocketSwapAccessPolicyContracts EXCLUDE_FROM_ALL
+    tools/access-policy-tests.cpp
+    src/app/AccessPolicy.cpp)
+target_include_directories(RocketSwapAccessPolicyContracts PRIVATE src third_party/json/single_include)
+target_compile_definitions(RocketSwapAccessPolicyContracts PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(RocketSwapAccessPolicyContracts PRIVATE bcrypt winhttp)
+if(MSVC)
+    target_compile_options(RocketSwapAccessPolicyContracts PRIVATE /W4 /UNDEBUG /utf-8)
+endif()
+set_target_properties(RocketSwapAccessPolicyContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 # The bootstrap's lock checks against a disposable fixture install; run with a
 # new empty folder as the argument.
 add_executable(RocketSwapUpdateBootstrapContracts EXCLUDE_FROM_ALL tools/update-bootstrap-test.cpp)

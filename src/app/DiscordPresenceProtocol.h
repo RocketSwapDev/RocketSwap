@@ -13,12 +13,18 @@ inline bool PresenceReplyIsError(const nlohmann::json& reply) {
     // A successful SET_ACTIVITY response has evt:null, not an event string.
     return event!=reply.end() && event->is_string() && event->get<std::string>()=="ERROR";
 }
+// Extracts the signed-in Discord user ID from a READY handshake payload, or empty.
+inline std::string ExtractPresenceReadyUserId(const std::string& payload) {
+    try {
+        const auto ready = nlohmann::json::parse(payload);
+        if (ready.value("evt", std::string{}) != "READY") return {};
+        return ready.at("data").at("user").value("id", std::string{});
+    } catch (...) {
+        return {};
+    }
+}
 // A usable Discord client answers the handshake with READY and its signed-in user.
 inline bool PresenceReadyHasUser(const std::string& payload) {
-    try {
-        const auto ready=nlohmann::json::parse(payload);
-        return ready.value("evt",std::string{})=="READY" &&
-            !ready.at("data").at("user").value("id",std::string{}).empty();
-    } catch(...) { return false; }
+    return !ExtractPresenceReadyUserId(payload).empty();
 }
 }

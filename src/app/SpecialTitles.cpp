@@ -1,4 +1,5 @@
 #include "app/SpecialTitles.h"
+#include "app/AccessPolicy.h"
 #include "app/ProjectLinks.h"
 #include "update/UpdateSignature.h"
 
@@ -695,6 +696,14 @@ void SpecialTitles::Run() {
                         status_.active = false;
                         status_.message = "Discord session expired. Click Sync Discord Role again.";
                     }
+                } else if (res.status == 403) {
+                    AccessPolicy::Instance().RefreshNow();
+                    std::lock_guard lock(mutex_);
+                    if (token_ == useToken) {
+                        status_.titles.clear();
+                        status_.active = false;
+                        status_.message = "This account is banned from RocketSwap.";
+                    }
                 } else if (res.status == 200) {
                     try {
                         const auto body = Json::parse(res.body);
@@ -714,9 +723,13 @@ void SpecialTitles::Run() {
                                     }
                                 }
                             }
+                            const std::string syncedDiscordId = body.value("discordId", std::string{});
+                            if (!syncedDiscordId.empty()) {
+                                AccessPolicy::Instance().ObserveDiscordId(syncedDiscordId, /*fromLiveDiscordIpc=*/false);
+                            }
                             std::lock_guard lock(mutex_);
                             if (token_ == useToken) {
-                                status_.discordId = body.value("discordId", std::string{});
+                                status_.discordId = syncedDiscordId;
                                 status_.username = body.value("username", std::string{});
                                 status_.titles = std::move(opts);
                                 status_.active = body.value("active", false);

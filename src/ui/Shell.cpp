@@ -40,6 +40,7 @@
 #include "ui/pages/WorkshopMapsPage.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/Typography.h"
+#include "app/AccessPolicy.h"
 #include "app/UpdateService.h"
 
 namespace rs::ui {
@@ -129,6 +130,70 @@ void Shell::Draw() {
     ImRect layout = root;
     const ImRect topBar = TakeTop(layout, m.topBarHeight);
     DrawWindowChrome(topBar);
+
+    if (app::AccessPolicy::Instance().IsRevoked()) {
+        const float scale = theme::Active().scale();
+        ImDrawList* dl = ImGui::GetWindowDrawList();
+        const int background = state.preferences.animatedBackground;
+        if (background > 0) DrawAnimatedBackground(dl, layout, ImGui::GetTime(), background);
+
+        const float cardW = std::min(std::round(480.0f * scale), layout.GetWidth() - m.xl * 2.0f);
+        const float cardH = std::round(230.0f * scale);
+        const ImVec2 center = layout.GetCenter();
+        const ImRect card(std::round(center.x - cardW * 0.5f), std::round(center.y - cardH * 0.5f),
+                          std::round(center.x + cardW * 0.5f), std::round(center.y + cardH * 0.5f));
+        draw::Shadow(dl, card, m.radiusLg, 18.0f, 0.35f);
+        draw::Panel(dl, card, c.surface, c.errorBorder, m.radiusLg);
+
+        ImRect inner = Inset(card, m.xl, m.xl);
+        const ImRect titleRow = TakeTop(inner, std::round(32.0f * scale));
+        draw::TextIn(dl, type::Role::SectionTitle, titleRow, c.textPrimary, "Access revoked", draw::Align::Left);
+        TakeTop(inner, m.sm);
+
+        const std::string body =
+            "Your access to RocketSwap has been revoked because this account is banned. "
+            "If you believe this was a mistake or your ban was lifted, click Recheck access.";
+        const ImRect bodyRect = TakeTop(inner, std::round(78.0f * scale));
+        draw::TextWrapped(dl, type::Role::Body, bodyRect.Min, bodyRect.GetWidth(), c.textSecondary, body.c_str());
+
+        const ImRect btnRow = TakeBottom(inner, std::round(38.0f * scale));
+        const bool checking = app::AccessPolicy::Instance().IsChecking();
+        ButtonOptions recheckOpt;
+        recheckOpt.variant = ButtonVariant::Primary;
+        recheckOpt.disabled = checking;
+        ButtonOptions closeOpt;
+        closeOpt.variant = ButtonVariant::Secondary;
+
+        const float recheckW = std::max(ButtonWidth(checking ? "Checking..." : "Recheck access", recheckOpt),
+                                        std::round(138.0f * scale));
+        const float closeW = std::max(ButtonWidth("Close", closeOpt), std::round(96.0f * scale));
+        ImRect actions = btnRow;
+        const ImRect recheckRect = TakeLeft(actions, recheckW);
+        TakeLeft(actions, m.md);
+        const ImRect closeRect = TakeLeft(actions, closeW);
+
+        if (Button("##accessRecheck", recheckRect, checking ? "Checking..." : "Recheck access", recheckOpt)) {
+            app::AccessPolicy::Instance().RefreshNow();
+        }
+        if (Button("##accessClose", closeRect, "Close", closeOpt) && window_ != nullptr) {
+            window_->Close();
+        }
+
+        if (window_ != nullptr) {
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const bool overStrip = mouse.y >= root.Min.y && mouse.y < topBar.Max.y &&
+                                   mouse.x >= root.Min.x && mouse.x < root.Max.x;
+            const bool overControl = ImGui::IsAnyItemHovered() || ImGui::IsAnyItemActive();
+            window_->SetCaptionHit(overStrip && !overControl);
+        }
+
+        ImGui::End();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(3);
+        DrawToasts();
+        EndTooltipFrame();
+        return;
+    }
 
     const ImRect sidebarRect = TakeLeft(layout, SidebarWidth(state));
     Sidebar(sidebarRect, context_);
