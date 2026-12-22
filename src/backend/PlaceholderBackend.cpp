@@ -1730,6 +1730,12 @@ public:
         const auto previous = mainMenuBackground_;
         mainMenuBackground_ = config;
         if (SavePrepared()) {
+            // If user explicitly resets lobby to Default in Miscellaneous while
+            // Christmas Branding has Intro + Lobby active, downgrade to IntroOnly
+            // so their explicit Default choice takes effect immediately.
+            if (!config.enabled && rs::app::HolidayEvent::IsChristmasLobbyActive()) {
+                rs::app::HolidayEvent::SaveChristmasBranding(rs::app::ChristmasBrandingMode::IntroOnly);
+            }
             // Preserve explicit default requests even when the catalog is empty.
             const nlohmann::json live{{"Enabled", config.enabled}, {"ID", config.id}};
             std::error_code folderError;
@@ -3445,7 +3451,7 @@ bool InstallIntroLogoFiles(LaunchPlatform platform, const std::filesystem::path&
     const auto imagesDir = ExecutableFolder() / L"assets" / L"images";
     const auto seasonalImage = imagesDir / L"rocket-league-intro-logo-christmas.png";
     std::error_code imgEc;
-    const auto image = (rs::app::HolidayEvent::IsChristmasSeason() &&
+    const auto image = (rs::app::HolidayEvent::IsChristmasBrandingActive() &&
                         std::filesystem::is_regular_file(seasonalImage, imgEc))
         ? seasonalImage
         : (imagesDir / L"rocket-league-intro-logo.png");

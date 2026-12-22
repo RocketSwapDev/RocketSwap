@@ -50,6 +50,8 @@ public:
     void Minimize();
     void ToggleMaximize();
     void Close();
+    // Updates the window, taskbar, and system tray icon live; empty path restores default.
+    void SetIconPath(const std::wstring& iconPath);
 
     // --- chrome hand-off, refreshed by the shell every frame ---------------
 

@@ -149,23 +149,37 @@ class LobbyTests(unittest.TestCase):
         jan6 = datetime(2027, 1, 6)
         with tempfile.TemporaryDirectory() as folder:
             root=Path(folder); path=root/'title-swaps.json'
+            branding=root/'christmas-branding.json'
+            # Without opting in, missing config stays empty in all seasons.
             self.assertEqual(lobby.wire(root, now=summer),'')
-            self.assertEqual(lobby.wire(root, now=jan6),'')
-            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
-            self.assertEqual(lobby.wire(root, now=jan5), lobby.SEASONAL_CHRISTMAS_ARENA)
-            for value in ([],None, {'MainMenuBackground':[]},
+            self.assertEqual(lobby.wire(root, now=christmas),'')
+            for value in ([],None, {}, {'MainMenuBackground':[]},
                           {'MainMenuBackground':{'Enabled':True,'ID':'MMBG_Unknown'}}):
                 path.write_text(json.dumps(value)); self.assertEqual(lobby.wire(root, now=summer),'')
-                self.assertEqual(lobby.wire(root, now=christmas),'')
-            path.write_text(json.dumps({}))
-            self.assertEqual(lobby.wire(root, now=summer),'')
+            # Opting into Intro + Lobby (mode=2) activates UtopiaSnow during Dec 1 - Jan 5,
+            # reverts automatically on Jan 6 unless enabledOffSeason=True.
+            path.unlink()
+            branding.write_text(json.dumps({'mode':2,'enabledOffSeason':False,'hadLobby':True}))
             self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
+            self.assertEqual(lobby.wire(root, now=jan5), lobby.SEASONAL_CHRISTMAS_ARENA)
+            self.assertEqual(lobby.wire(root, now=jan6), 'MMBG_Default')
+            self.assertEqual(lobby.wire(root, now=summer), 'MMBG_Default')
+            branding.write_text(json.dumps({'mode':2,'enabledOffSeason':True,'hadLobby':True}))
+            self.assertEqual(lobby.wire(root, now=summer), lobby.SEASONAL_CHRISTMAS_ARENA)
+            # Turning off after having used lobby returns MMBG_Default so open games revert live.
+            branding.write_text(json.dumps({'mode':1,'enabledOffSeason':False,'hadLobby':True}))
+            self.assertEqual(lobby.wire(root, now=christmas), 'MMBG_Default')
+            branding.unlink()
             path.write_text(json.dumps({'MainMenuBackground':{'Enabled':True,'ID':lobby.ARENAS[0]}}))
             self.assertEqual(lobby.wire(root, now=summer),lobby.ARENAS[0])
             (root/'Profiles').mkdir(); explicit=root/'Profiles/lobby.json'
             explicit.write_text('{"Enabled":false}')
             self.assertEqual(lobby.wire(root, now=summer),'MMBG_Default')
-            self.assertEqual(lobby.wire(root, now=christmas),'MMBG_Default')
+            # Custom lobby in Profiles/lobby.json overrides Christmas lobby.
+            branding.write_text(json.dumps({'mode':2,'enabledOffSeason':False,'hadLobby':True}))
+            self.assertEqual(lobby.wire(root, now=christmas), lobby.SEASONAL_CHRISTMAS_ARENA)
+            explicit.write_text(json.dumps({'Enabled':True,'ID':'MMBG_Beach'}))
+            self.assertEqual(lobby.wire(root, now=christmas), 'MMBG_Beach')
             explicit.write_text('broken'); self.assertEqual(lobby.wire(root, now=christmas),'')
 
 

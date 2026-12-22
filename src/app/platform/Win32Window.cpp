@@ -169,6 +169,42 @@ void Win32Window::Minimize() {
     ShowWindow(hwnd_, SW_MINIMIZE);
 }
 
+void Win32Window::SetIconPath(const std::wstring& iconPath) {
+    if (config_.iconPath == iconPath && hwnd_ != nullptr) return;
+    config_.iconPath = iconPath;
+    HICON newBig = nullptr;
+    HICON newSmall = nullptr;
+    if (!iconPath.empty()) {
+        newBig = static_cast<HICON>(LoadImageW(
+            nullptr, iconPath.c_str(), IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_LOADFROMFILE));
+        newSmall = static_cast<HICON>(LoadImageW(
+            nullptr, iconPath.c_str(), IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE));
+    }
+    if (customIconBig_ != nullptr) DestroyIcon(customIconBig_);
+    if (customIconSmall_ != nullptr) DestroyIcon(customIconSmall_);
+    customIconBig_ = newBig;
+    customIconSmall_ = newSmall;
+
+    const HICON fallback = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1));
+    const HICON bigIcon = customIconBig_ ? customIconBig_ : fallback;
+    const HICON smallIcon = customIconSmall_ ? customIconSmall_ : bigIcon;
+    if (hwnd_ != nullptr) {
+        SendMessageW(hwnd_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(bigIcon));
+        SendMessageW(hwnd_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIcon));
+    }
+    if (trayIcon_ && hwnd_ != nullptr) {
+        NOTIFYICONDATAW data{};
+        data.cbSize = sizeof(data);
+        data.hWnd = hwnd_;
+        data.uID = 1;
+        data.uFlags = NIF_ICON;
+        data.hIcon = smallIcon ? smallIcon : LoadIconW(nullptr, IDI_APPLICATION);
+        Shell_NotifyIconW(NIM_MODIFY, &data);
+    }
+}
+
 bool Win32Window::AddTrayIcon() {
     if (trayIcon_) return true;
     NOTIFYICONDATAW data{}; data.cbSize = sizeof(data); data.hWnd = hwnd_; data.uID = 1;

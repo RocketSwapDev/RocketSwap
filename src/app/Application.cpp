@@ -445,7 +445,7 @@ bool Application::Initialize() {
 
     platform::WindowConfig config;
     config.title = L"RocketSwap";
-    if (HolidayEvent::IsChristmasSeason()) {
+    if (HolidayEvent::IsChristmasBrandingActive()) {
         std::error_code icoEc;
         const auto christmasIco = std::filesystem::u8path(assetsDir_) / L"images" / L"app-christmas.ico";
         if (std::filesystem::is_regular_file(christmasIco, icoEc)) {
