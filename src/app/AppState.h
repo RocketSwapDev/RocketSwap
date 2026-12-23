@@ -34,6 +34,7 @@ enum class PageId {
     Miscellaneous,
     Console,
     Presets,
+    Shop,
     Updates,
     Launch,
     Settings,

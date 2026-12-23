@@ -524,3 +524,13 @@ if(MSVC)
     target_compile_options(RocketSwapWorkshopFormatContracts PRIVATE /W4 /UNDEBUG /utf-8)
 endif()
 set_target_properties(RocketSwapWorkshopFormatContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
+add_executable(RocketSwapLocalWalletContracts EXCLUDE_FROM_ALL
+    tools/local-wallet-test.cpp
+    src/backend/LocalWallet.cpp)
+target_include_directories(RocketSwapLocalWalletContracts PRIVATE src third_party/json/single_include)
+target_compile_definitions(RocketSwapLocalWalletContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+if(MSVC)
+    target_compile_options(RocketSwapLocalWalletContracts PRIVATE /W4 /permissive- /UNDEBUG /utf-8)
+endif()
+set_target_properties(RocketSwapLocalWalletContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")

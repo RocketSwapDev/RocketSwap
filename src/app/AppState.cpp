@@ -39,6 +39,7 @@ const char* PageTitle(PageId page) {
         case PageId::Miscellaneous: return Tr("Miscellaneous");
         case PageId::Console: return Tr("Console");
         case PageId::Presets: return Tr("Presets");
+        case PageId::Shop: return Tr("Shop");
         case PageId::Updates: return Tr("Updates");
         case PageId::Donations: return Tr("Donate");
         case PageId::Launch: return Tr("Launch");
@@ -87,6 +88,8 @@ const char* PageDescription(PageId page) {
             return "Application events, diagnostics and errors.";
         case PageId::Presets:
             return "Create, share and import complete RocketSwap configurations.";
+        case PageId::Shop:
+            return "Earn local Credits and Tournament Tokens from matches and spend them on spawned items or cups.";
         case PageId::Updates:
             return "Check your installed version and review available RocketSwap releases.";
         case PageId::Launch:

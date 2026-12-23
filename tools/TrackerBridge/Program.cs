@@ -13,6 +13,7 @@ internal static class Program
     internal static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RocketSwapRS");
     internal static readonly string StatePath = Path.Combine(DataDir, "tracker.tsv");
     internal static readonly string OverlayPath = Path.Combine(DataDir, "overlays.tsv");
+    internal static readonly string PendingWalletRewardsPath = Path.Combine(DataDir, "wallet-pending-rewards.tsv");
     [STAThread] private static void Main()
     {
         using var mutex = new Mutex(true, "Local\\RocketSwap.TrackerBridge", out bool first); if (!first) return;
@@ -114,7 +115,11 @@ internal sealed class LocalTracker
     {
         if (!live.Active||DateTime.Now-lastFinalized<TimeSpan.FromSeconds(10)){live.Active=false;return;} int winner = data["WinnerTeamNum"]?.GetValue<int>() ?? (live.Blue == live.Orange ? -1 : live.Blue > live.Orange ? 0 : 1); string result = winner < 0 ? "draw" : winner == live.Team ? "win" : "loss";
         if (result == "win") wins++; else if (result == "loss") losses++; goals += live.Goals; assists += live.Assists; saves += live.Saves; shots += live.Shots;
-        recent.Insert(0, new(live.Playlist, result, $"{live.Blue} - {live.Orange}", live.Goals, live.Assists, live.Saves, live.Shots, DateTime.Now)); if (recent.Count > 50) recent.RemoveRange(50, recent.Count - 50); live.Active = false;lastFinalized=DateTime.Now;
+        recent.Insert(0, new(live.Playlist, result, $"{live.Blue} - {live.Orange}", live.Goals, live.Assists, live.Saves, live.Shots, DateTime.Now)); if (recent.Count > 50) recent.RemoveRange(50, recent.Count - 50);
+        int earnedCredits = 50 + (result == "win" ? 50 : 0) + Math.Max(0, live.Goals) * 10 + Math.Max(0, live.Assists) * 5 + Math.Max(0, live.Saves) * 5;
+        int earnedTokens = 250 + (result == "win" ? 500 : 0);
+        try { File.AppendAllText(Program.PendingWalletRewardsPath, string.Join('\t', earnedCredits, earnedTokens, Clean(live.Playlist), result, $"{live.Blue} - {live.Orange}", DateTime.Now.ToString("yyyy-MM-dd HH:mm")) + "\n", new UTF8Encoding(false)); } catch { }
+        live.Active = false;lastFinalized=DateTime.Now;
     }
     private void Save()
     {

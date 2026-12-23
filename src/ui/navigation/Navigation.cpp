@@ -14,6 +14,7 @@ const std::vector<NavEntry>& NavEntries() {
         {PageId::ItemSwapping, "Items", icons::Icon::Package, "Garage", "Ctrl 2"},
         {PageId::EquipItems, "Equip Items", icons::Icon::Equip, nullptr, "Ctrl 3"},
         {PageId::Presets, "Presets", icons::Icon::Presets, nullptr, nullptr},
+        {PageId::Shop, "Shop", icons::Icon::Sparkle, nullptr, nullptr},
         {PageId::Titles, "Titles", icons::Icon::Titles, "Customization", "Ctrl 4",
          "images/navigation/nav-titles.png"},
         {PageId::RankSpoofing, "Rank Spoofing", icons::Icon::Trophy, nullptr, "Ctrl 5",
