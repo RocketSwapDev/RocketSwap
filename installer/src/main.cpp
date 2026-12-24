@@ -23,7 +23,7 @@ using Microsoft::WRL::ComPtr;
 namespace {
 HWND window{};bool exitRequested=false;std::atomic_bool busy=false,cancel=false;
 bool completed=false,failed=false,shortcut=true;std::thread worker;std::mutex mutex;
-rs::Progress progress;rs::Result result;rs::fs::path destination;
+rs::Progress progress;rs::Result result;rs::ExistingInstall existing;rs::fs::path destination;
 ComPtr<ID3D11ShaderResourceView> logoTexture,discordTexture,stadiumTexture;
 ImVec2 stadiumSize;
 rs::fs::path previewOutput;
@@ -69,13 +69,16 @@ void artwork(ID3D11Device* device){
 }
 std::string utf8(const std::wstring& w){if(w.empty())return {};int n=WideCharToMultiByte(CP_UTF8,0,w.data(),int(w.size()),nullptr,0,nullptr,nullptr);std::string s(n,0);WideCharToMultiByte(CP_UTF8,0,w.data(),int(w.size()),s.data(),n,nullptr,nullptr);return s;}
 void quit(){if(busy)cancel=true;else exitRequested=true;}
+void launchApp(const rs::fs::path& exe){
+ if(INT_PTR(ShellExecuteW(window,L"open",exe.c_str(),nullptr,exe.parent_path().c_str(),SW_SHOWNORMAL))<=32){std::lock_guard lock(mutex);progress.detail=L"Could not launch RocketSwap. Open it from the install folder.";}
+}
 void start(){
  if(busy)return;
- if(completed){if(INT_PTR(ShellExecuteW(window,L"open",result.executable.c_str(),nullptr,result.executable.parent_path().c_str(),SW_SHOWNORMAL))<=32){std::lock_guard lock(mutex);progress.detail=L"Could not launch RocketSwap. Open it from the install folder.";}return;}
+ if(completed){launchApp(result.executable);return;}
  if(worker.joinable())worker.join();cancel=false;busy=true;completed=false;failed=false;progress={0,L"Connecting",L"Checking the latest RocketSwap release.",L""};const bool desktop=shortcut;
  worker=std::thread([desktop]{CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);try{
   auto installed=rs::Install(destination,desktop,cancel,[](rs::Progress p){std::lock_guard lock(mutex);progress=std::move(p);});
-  std::lock_guard lock(mutex);result=std::move(installed);completed=true;progress={100,L"Installation complete",result.warning.empty()?L"RocketSwap is ready to launch.":result.warning,L""};
+  std::lock_guard lock(mutex);result=std::move(installed);existing=rs::DetectExisting(destination);completed=true;progress={100,L"Installation complete",result.warning.empty()?L"RocketSwap is ready to launch.":result.warning,L""};
  }catch(const std::exception& e){std::lock_guard lock(mutex);failed=!cancel;progress={0,cancel?L"Installation canceled":L"Installation failed",rs::ErrorText(e),L""};}busy=false;CoUninitialize();});
 }
 LRESULT CALLBACK proc(HWND h,UINT m,WPARAM w,LPARAM l){if(ImGui::GetCurrentContext()&&ImGui_ImplWin32_WndProcHandler(h,m,w,l))return true;
@@ -91,7 +94,7 @@ void render(){
  ImGui::Begin("Setup",nullptr,ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|ImGuiWindowFlags_NoSavedSettings);
  auto dl=ImGui::GetWindowDrawList();auto box=[&](float x,float y,float w,float h){return ImRect(x*scale,y*scale,(x+w)*scale,(y+h)*scale);};
  auto text=[&](type::Role role,ImRect r,ImU32 color,const char* t,draw::Align align=draw::Align::Left){draw::TextIn(dl,role,r,color,t,align);};
- bool done,error,running;Progress p;{std::lock_guard lock(mutex);done=completed;error=failed;p=progress;running=busy;}
+ bool done,error,running,alreadyInstalled;Progress p;ExistingInstall ex;{std::lock_guard lock(mutex);done=completed;error=failed;p=progress;running=busy;ex=existing;alreadyInstalled=existing.found&&!done&&!running&&!error;}
  draw::ImageCover(dl,(ImTextureID)(intptr_t)stadiumTexture.Get(),stadiumSize,box(0,0,380,560));
  dl->AddRectFilledMultiColor({0,0},{380*scale,560*scale},IM_COL32(8,12,23,55),IM_COL32(8,12,23,90),IM_COL32(8,12,23,230),IM_COL32(8,12,23,230));
  draw::VDivider(dl,380*scale,0,560*scale,c.borderSubtle);
@@ -101,11 +104,13 @@ void render(){
  text(type::Role::Display,box(32,370,320,48),IM_COL32_WHITE,"Make it yours.");
  draw::TextWrapped(dl,type::Role::Body,{32*scale,429*scale},300*scale,IM_COL32(224,229,242,255),"A fresh look. Your favorite setup.\nMore ways to enjoy Rocket League.");
  text(type::Role::Overline,box(416,32,448,20),c.accent,"ROCKETSWAP SETUP");
- text(type::Role::Display,box(416,70,448,44),c.textPrimary,done?"You're ready to play.":"Install RocketSwap");
- text(type::Role::Body,box(416,124,448,26),c.textSecondary,done?"Everything is ready. Launch RocketSwap to get started.":"Get the latest version and make it yours.");
+ text(type::Role::Display,box(416,70,448,44),c.textPrimary,done?"You're ready to play.":alreadyInstalled?"Already installed":"Install RocketSwap");
+ text(type::Role::Body,box(416,124,448,26),c.textSecondary,done?"Everything is ready. Launch RocketSwap to get started.":alreadyInstalled?"RocketSwap is already on this PC. Launch it or update below.":"Get the latest version and make it yours.");
  draw::Panel(dl,box(416,184,448,142),c.surface,c.borderSubtle,theme::M().radiusLg);
- text(type::Role::Label,box(436,197,408,24),c.textSecondary,"Install location");
- text(type::Role::BodyStrong,box(436,230,408,24),c.textPrimary,"%APPDATA%\\RocketSwapApp");
+ text(type::Role::Label,box(436,197,408,24),c.textSecondary,alreadyInstalled?"Installed location":"Install location");
+ std::string locLine="%APPDATA%\\RocketSwapApp";
+ if(alreadyInstalled&&!ex.version.empty())locLine+="  (v"+utf8(ex.version)+")";
+ text(type::Role::BodyStrong,box(436,230,408,24),c.textPrimary,locLine.c_str());
  draw::HDivider(dl,436*scale,844*scale,271*scale,c.borderSubtle);
  text(type::Role::Body,box(436,285,294,26),c.textPrimary,"Desktop shortcut");
  if(done)text(type::Role::Secondary,box(744,285,100,26),c.textSecondary,shortcut?"Requested":"Not added",draw::Align::Right);
@@ -128,7 +133,13 @@ void render(){
  ButtonOptions secondary;secondary.size=ButtonSize::Large;secondary.disabled=running&&cancel;
  if(Button("close",box(416,480,112,46),running?"Cancel":"Close",secondary))quit();
  ButtonOptions primary;primary.variant=ButtonVariant::Primary;primary.size=ButtonSize::Large;primary.disabled=running;
- if(Button("install",box(540,480,324,46),done?"Launch RocketSwap":running?"Installing…":error?"Try again":"Install RocketSwap",primary))start();
+ if(alreadyInstalled){
+  ButtonOptions updateBtn;updateBtn.variant=ButtonVariant::Secondary;updateBtn.size=ButtonSize::Large;updateBtn.disabled=running;
+  if(Button("update",box(540,480,148,46),"Update / Reinstall",updateBtn))start();
+  if(Button("launch",box(700,480,164,46),"Launch RocketSwap",primary))launchApp(ex.executable);
+ }else{
+  if(Button("install",box(540,480,324,46),done?"Launch RocketSwap":running?"Installing…":error?"Try again":"Install RocketSwap",primary))start();
+ }
  ButtonOptions community;community.variant=ButtonVariant::Secondary;community.size=ButtonSize::Large;
  if(Button("discord",box(32,493,316,42),"",community)){
   static constexpr wchar_t invite[] = L"https://discord.gg/tzfbGuDkGP";
@@ -144,7 +155,13 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,PWSTR,int show){
  if(argc==3&&(wcscmp(argv[1],L"--preview")==0||wcscmp(argv[1],L"--preview-complete")==0)){
  previewOutput=argv[2];if(wcscmp(argv[1],L"--preview-complete")==0){completed=true;progress={100,L"Installation complete",L"RocketSwap is ready to launch.",L""};}}LocalFree(argv);
  int code=0;try{
- destination=rs::DefaultDestination();WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"RocketSwapThemeSetup";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);
+ destination=rs::DefaultDestination();
+ if(!completed){
+  existing=rs::DetectExisting(destination);
+  if(existing.found){
+   progress={100,L"RocketSwap is already installed",existing.running?L"RocketSwap is currently running. Close it before updating or reinstalling.":L"You can launch your existing installation or click Update / Reinstall.",L""};
+  }
+ }WNDCLASSEXW wc{sizeof(wc)};wc.lpfnWndProc=proc;wc.hInstance=instance;wc.lpszClassName=L"RocketSwapThemeSetup";wc.hCursor=LoadCursorW(nullptr,IDC_ARROW);wc.hIcon=wc.hIconSm=LoadIconW(instance,MAKEINTRESOURCEW(1));RegisterClassExW(&wc);
  UINT dpi=GetDpiForSystem();DWORD style=WS_CAPTION|WS_SYSMENU|WS_MINIMIZEBOX;RECT r{0,0,MulDiv(900,dpi,96),MulDiv(560,dpi,96)};AdjustWindowRectExForDpi(&r,style,FALSE,0,dpi);
  window=CreateWindowExW(WS_EX_APPWINDOW,wc.lpszClassName,L"RocketSwap Setup",style,CW_USEDEFAULT,CW_USEDEFAULT,r.right-r.left,r.bottom-r.top,nullptr,nullptr,instance,nullptr);if(!window)throw std::runtime_error("Could not create setup window.");BOOL dark=TRUE;DwmSetWindowAttribute(window,20,&dark,sizeof(dark));
  DXGI_SWAP_CHAIN_DESC desc{};desc.BufferCount=2;desc.BufferDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.BufferUsage=DXGI_USAGE_RENDER_TARGET_OUTPUT;desc.OutputWindow=window;desc.SampleDesc.Count=1;desc.Windowed=TRUE;desc.SwapEffect=DXGI_SWAP_EFFECT_DISCARD;
