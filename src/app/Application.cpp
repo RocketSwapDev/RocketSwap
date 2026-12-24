@@ -88,6 +88,7 @@ void LoadPreferences(Preferences& p) {
         }
         p.uiScaleIndex = 1;
         p.reduceMotion = false;
+        p.lowEndMode = j.value("lowEndMode", false);
         p.showTooltips = true;
         p.discordRichPresence = j.value("discordRichPresence", p.discordRichPresence);
         p.automaticCertificateRemoval = j.value("automaticCertificateRemoval", false);
@@ -106,6 +107,7 @@ void SavePreferences(const Preferences& p) {
             {"language",p.languageIndex},
             {"animatedBackground",p.animatedBackground},
             {"backgroundOptionsVersion",6},
+            {"lowEndMode",p.lowEndMode},
             {"ownedInventorySynced",p.ownedInventorySynced},
             {"discordRichPresence",p.discordRichPresence},
             {"automaticCertificateRemoval",p.automaticCertificateRemoval}};
@@ -754,7 +756,7 @@ void Application::SyncThemeWithPreferences(bool force) {
 
     const unsigned int presetAccent = theme::AccentById(state_.preferences.accentId).rgb;
     theme::Active().Rebuild(state_.preferences.surface, presetAccent, scale);
-    theme::Active().motion().reduced = state_.preferences.reduceMotion || !window_.animationsEnabled();
+    theme::Active().motion().reduced = state_.preferences.reduceMotion || state_.preferences.lowEndMode || !window_.animationsEnabled();
 
     // Fonts are rasterised on demand at the scaled size, so changing the scale
     // needs no atlas rebuild.
@@ -777,7 +779,7 @@ void Application::RenderFrame() {
         ~RenderGuard() { active = false; }
     } renderGuard{rendering_};
 
-    theme::Active().motion().reduced = state_.preferences.reduceMotion || !window_.animationsEnabled();
+    theme::Active().motion().reduced = state_.preferences.reduceMotion || state_.preferences.lowEndMode || !window_.animationsEnabled();
     SyncThemeWithPreferences(/*force=*/false);
 
     ImGui_ImplDX11_NewFrame();
@@ -814,9 +816,14 @@ int Application::Run() {
     backend::InstallDiagnosticContextProviders();
     std::string savedAccent = state_.preferences.accentId;
     int savedBackground = state_.preferences.animatedBackground;
+    bool savedLowEndMode = state_.preferences.lowEndMode;
     bool savedPresencePreference=state_.preferences.discordRichPresence;
     bool savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
     auto nextBackgroundFrame = std::chrono::steady_clock::time_point{};
+    auto nextLowEndFrame = std::chrono::steady_clock::time_point{};
+    POINT lastCursor{};
+    GetCursorPos(&lastCursor);
+    auto lastInteractionAt = std::chrono::steady_clock::now();
     while (window_.PumpMessages()) {
         // Error reports read the game folder from this copy, never from the UI state.
         if (backend_ && backend_->hub().game) backend::SetDiagnosticGameRoot(backend_->hub().game->Status().installPath);
@@ -826,10 +833,12 @@ int Application::Run() {
         if(savedPresencePreference!=state_.preferences.discordRichPresence
             || savedCertificatePreference!=state_.preferences.automaticCertificateRemoval
             || savedAccent != state_.preferences.accentId
-            || savedBackground != state_.preferences.animatedBackground) {
+            || savedBackground != state_.preferences.animatedBackground
+            || savedLowEndMode != state_.preferences.lowEndMode) {
             SavePreferences(state_.preferences);
             savedAccent = state_.preferences.accentId;
             savedBackground = state_.preferences.animatedBackground;
+            savedLowEndMode = state_.preferences.lowEndMode;
             savedPresencePreference=state_.preferences.discordRichPresence;
             savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
         }
@@ -847,10 +856,12 @@ int Application::Run() {
             }
         }
         WorkshopOverlay::Instance().Tick(workshopCookedDir, workshopGameRunning);
+        const bool lowEnd = state_.preferences.lowEndMode;
         if (window_.minimized()) {
             // Keep the game-only overlays alive while RocketSwap is minimized.
             const DWORD idleWait =
-                WorkshopOverlay::Instance().IsOpen() ? 8 : (workshopGameRunning ? 25 : 100);
+                WorkshopOverlay::Instance().IsOpen() ? 8
+                : (workshopGameRunning ? (lowEnd ? 60 : 25) : (lowEnd ? 250 : 100));
             MsgWaitForMultipleObjects(0, nullptr, FALSE, idleWait, QS_ALLINPUT);
             continue;
         }
@@ -859,8 +870,8 @@ int Application::Run() {
             // Throttle D3D11 redraws while unfocused so the animated UI does not
             // compete with Rocket League's GPU/DWM frame pacing.
             const auto interval = gameWasRunning_
-                ? std::chrono::milliseconds(250)
-                : std::chrono::milliseconds(100);
+                ? std::chrono::milliseconds(lowEnd ? 500 : 250)
+                : std::chrono::milliseconds(lowEnd ? 250 : 100);
             const auto now = std::chrono::steady_clock::now();
             if (now < nextBackgroundFrame) {
                 const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -872,6 +883,27 @@ int Application::Run() {
             nextBackgroundFrame = now + interval;
         } else {
             nextBackgroundFrame = std::chrono::steady_clock::time_point{};
+            if (lowEnd) {
+                const auto now = std::chrono::steady_clock::now();
+                POINT cursor{};
+                GetCursorPos(&cursor);
+                const bool activeInput = cursor.x != lastCursor.x || cursor.y != lastCursor.y ||
+                    (GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0 ||
+                    (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0;
+                if (activeInput) {
+                    lastCursor = cursor;
+                    lastInteractionAt = now;
+                }
+                const bool idle = (now - lastInteractionAt) > std::chrono::milliseconds(300);
+                if (idle && now < nextLowEndFrame) {
+                    const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        nextLowEndFrame - now).count();
+                    const DWORD waitMs = static_cast<DWORD>(std::clamp<long long>(remaining, 1, 33));
+                    MsgWaitForMultipleObjects(0, nullptr, FALSE, waitMs, QS_ALLINPUT);
+                    continue;
+                }
+                nextLowEndFrame = now + std::chrono::milliseconds(idle ? 50 : 16);
+            }
         }
         RenderFrame();
     }

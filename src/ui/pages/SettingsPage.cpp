@@ -719,13 +719,21 @@ void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {
     const char* bgDesc = "Choose the animated background shown behind RocketSwap pages.";
     SectionHeading(TakeTop(area, SectionHeadingHeight("Background", bgDesc, width) + m.md),
                    "Background", bgDesc);
-    ImRect panel = BeginSettingsPanel(area, m.rowHeight);
+    const char* perfDesc = "Disables animated backgrounds, reduces UI motion, and lowers idle frame rate to save CPU and GPU.";
+    const float perfRowH = ListRowHeight(perfDesc, width - m.xl * 2.0f - m.x3l - ToggleSize().x);
+    ImRect panel = BeginSettingsPanel(area, m.rowHeight + perfRowH);
     const auto& choices = AnimatedBackgroundNames();
     DropdownOptions options;
     options.maxMenuHeight = std::round(300.0f * scale);
+    options.disabled = context.state->preferences.lowEndMode;
     Dropdown("##animatedBackground",
              ListRow(TakeTop(panel, m.rowHeight), "Page background", nullptr, std::round(250.0f * scale)),
              choices, context.state->preferences.animatedBackground, options);
+    const ImRect perfBounds = TakeTop(panel, perfRowH);
+    RowDivider(perfBounds, m.xl);
+    Toggle("##lowEndMode",
+           ListRow(perfBounds, "Low-end PC mode", perfDesc, ToggleSize().x, false, ToggleSize().y),
+           context.state->preferences.lowEndMode);
 
     SkipTop(area, m.x3l);
     const char* xmasDesc =

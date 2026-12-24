@@ -55,6 +55,7 @@ struct Preferences {
     int languageIndex = 0;
     int animatedBackground = 3;  // persisted index in AnimatedBackgroundNames()
     bool reduceMotion = false;
+    bool lowEndMode = false;
     bool showTooltips = true;
     bool confirmDestructive = true;
     bool minimiseToTray = false;

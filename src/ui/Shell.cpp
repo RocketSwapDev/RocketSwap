@@ -133,7 +133,7 @@ void Shell::Draw() {
     const ImRect sidebarRect = TakeLeft(layout, SidebarWidth(state));
     Sidebar(sidebarRect, context_);
 
-    const int background = state.preferences.animatedBackground;
+    const int background = state.preferences.lowEndMode ? 0 : state.preferences.animatedBackground;
     if (background > 0)
         DrawAnimatedBackground(ImGui::GetWindowDrawList(), layout, ImGui::GetTime(),
                                background);
