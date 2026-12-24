@@ -15,6 +15,8 @@ namespace {
 struct AreaState {
     ScrollAreaOptions options;
     ImGuiID id = 0;
+    int vtxStart = 0;
+    float scrollVelocity = 0.0f;
     bool open = false;
 };
 
@@ -39,6 +41,7 @@ bool BeginScrollArea(const char* id, const ImVec2& size, const ScrollAreaOptions
     AreaState state;
     state.options = options;
     state.id = ImGui::GetCurrentWindow()->ID;
+    state.vtxStart = ImGui::GetCurrentWindow()->DrawList->VtxBuffer.Size;
     state.open = visible;
     g_stack.push_back(state);
 
@@ -65,6 +68,7 @@ bool BeginScrollArea(const char* id, const ImVec2& size, const ScrollAreaOptions
         theme::Active().motion().reduced
             ? *target
             : anim::Approach(window->Scroll.y, *target, 26.0f, ImGui::GetIO().DeltaTime);
+    g_stack.back().scrollVelocity = std::abs(*target - smoothed);
     ImGui::SetScrollY(smoothed);
 
     return true;
@@ -91,6 +95,42 @@ void EndScrollArea() {
     const ImRect inner = window->InnerRect;
     const float maxScroll = std::max(0.0f, window->ScrollMax.y);
     const float viewport = inner.GetHeight();
+
+    if (state.options.warpEdges && !theme::Active().motion().reduced &&
+        maxScroll > 0.5f && viewport > 80.0f * scale) {
+        const int vtxEnd = window->DrawList->VtxBuffer.Size;
+        if (vtxEnd > state.vtxStart) {
+            const float zone = std::min(52.0f * scale, viewport * 0.18f);
+            const float above = std::clamp(window->Scroll.y / zone, 0.0f, 1.0f);
+            const float below = std::clamp((maxScroll - window->Scroll.y) / zone, 0.0f, 1.0f);
+            const float motionBoost =
+                0.55f + 0.45f * std::clamp(state.scrollVelocity / (180.0f * scale), 0.0f, 1.0f);
+            const float centerX = (inner.Min.x + inner.Max.x) * 0.5f;
+            ImDrawVert* verts = window->DrawList->VtxBuffer.Data;
+            for (int i = state.vtxStart; i < vtxEnd; ++i) {
+                ImDrawVert& v = verts[i];
+                float edgeFactor = 0.0f;
+                float edgeDir = 0.0f;
+                if (above > 0.01f && v.pos.y < inner.Min.y + zone) {
+                    const float t = std::clamp((inner.Min.y + zone - v.pos.y) / zone, 0.0f, 1.0f);
+                    edgeFactor = t * t * above;
+                    edgeDir = -1.0f;
+                } else if (below > 0.01f && v.pos.y > inner.Max.y - zone) {
+                    const float t = std::clamp((v.pos.y - (inner.Max.y - zone)) / zone, 0.0f, 1.0f);
+                    edgeFactor = t * t * below;
+                    edgeDir = 1.0f;
+                }
+                if (edgeFactor > 0.001f) {
+                    const float warp = edgeFactor * motionBoost;
+                    v.pos.x = centerX + (v.pos.x - centerX) * (1.0f - 0.032f * warp);
+                    v.pos.y += edgeDir * (3.5f * scale) * warp;
+                    const unsigned int a = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+                    const unsigned int faded = static_cast<unsigned int>(a * (1.0f - 0.35f * edgeFactor));
+                    v.col = (v.col & ~(0xFFu << IM_COL32_A_SHIFT)) | (faded << IM_COL32_A_SHIFT);
+                }
+            }
+        }
+    }
 
     if (state.options.fadeEdges && maxScroll > 0.5f) {
         const float height = std::round(28.0f * scale);

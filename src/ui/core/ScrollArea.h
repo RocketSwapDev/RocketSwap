@@ -19,6 +19,9 @@ struct ScrollAreaOptions {
     // Fade content out at whichever edge it continues past, so a grid dissolves
     // into the page instead of being sliced by the region's boundary.
     bool fadeEdges = false;
+    // Gently curve/taper scrolled content near the top and bottom edges during
+    // scrolling (automatically disabled when reduced motion is enabled).
+    bool warpEdges = true;
 };
 
 // Returns false when the region is fully clipped; End must still be called.
