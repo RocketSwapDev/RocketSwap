@@ -1,3 +1,7 @@
+# Unreleased
+
+- Added a standalone Uninstall.exe. The Uninstall button in Settings closes RocketSwap and opens the same uninstaller.
+
 # RocketSwap v2.8.4
 
 Painted Default Items, Multi-Playlist Rank Spoofing, Season 25 Menu/Logo & Recovery Fixes - December 20, 2026.

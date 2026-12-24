@@ -191,7 +191,11 @@ void SettingsPage::DrawSettings(ImRect& area, PageContext& context) {
     const float repairWidth = ButtonWidth(repairLabel, action);
     const float fixWidth = ButtonWidth(fixLabel, action);
     const float fixHeight = height(fixHelp, fixWidth);
-    auto repairRows = BeginSettingsPanel(area, m.rowHeight * 2.0f + fixHeight);
+    const char* uninstallHelp = game.running ? "Close Rocket League first." :
+        "Close RocketSwap and open Uninstall.exe.";
+    const float uninstallWidth = ButtonWidth("Uninstall", action);
+    const float uninstallHeight = height(uninstallHelp, uninstallWidth);
+    auto repairRows = BeginSettingsPanel(area, m.rowHeight * 2.0f + fixHeight + uninstallHeight);
     action.disabled = game.running || repairing_;
     if (Button("##repairLaunch", row(repairRows, m.rowHeight, "Repair RocketSwap", nullptr,
                                     repairWidth, ButtonHeight(action.size), false), repairLabel, action)) {
@@ -211,6 +215,18 @@ void SettingsPage::DrawSettings(ImRect& area, PageContext& context) {
     draw::TextIn(dl, type::Role::BodyStrong,
                  row(repairRows, m.rowHeight, "RocketSwap playtime", nullptr, playtimeWidth, m.controlSm, true),
                  c.textSecondary, playtime.c_str(), draw::Align::Right);
+    auto remove = action;
+    remove.variant = ButtonVariant::Danger;
+    remove.disabled = game.running || repairing_ || backend::launchPreparing.load();
+    if (Button("##uninstallRocketSwap", row(repairRows, uninstallHeight, "Uninstall RocketSwap",
+               uninstallHelp, uninstallWidth, ButtonHeight(remove.size), true), "Uninstall", remove)) {
+        std::error_code ec;
+        if (std::filesystem::is_regular_file(ExeRoot() / L"Uninstall.exe", ec))
+            context.state->settings.uninstallRequested = true;
+        else
+            PushToast(ToastTone::Error, "Uninstaller unavailable",
+                      "Check that Uninstall.exe is next to RocketSwap.exe.");
+    }
     note(itemsFixStatus_);
     SkipTop(area, m.x3l);
 
