@@ -2147,8 +2147,11 @@ void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
         std::string error;
         if (!backend::SaveAppearance(settings, error)) {
             PushToast(ToastTone::Error, "Fake Credits", error.c_str());
-        } else if (toastMsg && *toastMsg) {
-            PushToast(ToastTone::Success, "Fake Credits", toastMsg);
+        } else {
+            backend::ResetFakeWalletBalance();
+            if (toastMsg && *toastMsg) {
+                PushToast(ToastTone::Success, "Fake Credits", toastMsg);
+            }
         }
     };
 

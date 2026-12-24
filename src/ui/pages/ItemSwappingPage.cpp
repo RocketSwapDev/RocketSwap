@@ -1723,9 +1723,9 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
             auto panel = TakeTop(area, 190.f * scale); Surface(panel);
             auto body = Inset(panel, m.xl, m.lg);
             auto* dl = ImGui::GetWindowDrawList();
-            draw::TextIn(dl,type::Role::SectionTitle,TakeTop(body,28.f*scale),c.textPrimary,"Credits");
+            draw::TextIn(dl,type::Role::SectionTitle,TakeTop(body,28.f*scale),c.textPrimary,"Credits (Experimental)");
             draw::TextIn(dl,type::Role::Caption,TakeTop(body,24.f*scale),c.textSecondary,
-                "Local display only. Saves for the next launch; credits cannot be spent.");
+                "Client-side balance for the Item Shop. Saves for the next launch.");
             SkipTop(body,m.sm);
             static std::string amount = std::to_string(credits.creditsAmount);
             TextFieldOptions field; field.placeholder = "Credit amount";
@@ -1746,6 +1746,7 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
                     if(acceptDisclaimer)settings.fakeCreditsDisclaimerAccepted=true;
                     settings.creditsEnabled=enabled;settings.creditsAmount=enabled?nextAmount:0;
                     std::string error;if(!backend::SaveAppearance(settings,error))return std::make_pair(false,error);
+                    backend::ResetFakeWalletBalance();
                     return std::make_pair(true,std::string(live?"Saved for the next launch through RocketSwap.":"Credits saved for the next launch through RocketSwap."));
                 });
             };
@@ -1786,6 +1787,7 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
                     if(acceptDisclaimer)settings.fakeCreditsDisclaimerAccepted=true;
                     settings.tournamentCreditsEnabled=enabled;settings.tournamentCreditsAmount=enabled?nextAmount:0;
                     std::string error;if(!backend::SaveAppearance(settings,error))return std::make_pair(false,error);
+                    backend::ResetFakeWalletBalance();
                     return std::make_pair(true,std::string(live?"Saved for the next launch through RocketSwap.":"Tournament credits saved for the next launch through RocketSwap."));
                 });
             };

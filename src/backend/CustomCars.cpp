@@ -155,6 +155,11 @@ bool SaveAppearance(const AppearanceSettings& settings,std::string& error)try{
     std::ofstream out(temp);out<<Json{{"creditsEnabled",settings.creditsEnabled},{"creditsAmount",settings.creditsAmount},{"tournamentCreditsEnabled",settings.tournamentCreditsEnabled},{"tournamentCreditsAmount",settings.tournamentCreditsAmount},{"fakeCreditsDisclaimerAccepted",settings.fakeCreditsDisclaimerAccepted},{"headlightsEnabled",settings.headlightsEnabled},{"headlightsColor",settings.headlightsColor},{"flipResetEnabled",settings.flipResetEnabled},{"flipResetColor",settings.flipResetColor},{"hideDemoSmoke",settings.hideDemoSmoke},{"hideDemoBoomText",settings.hideDemoBoomText},{"carTrimEnabled",settings.carTrimEnabled},{"carTrimRainbow",settings.carTrimRainbow},{"carTrimColor",settings.carTrimColor},{"carTrimPeriod",std::clamp(settings.carTrimPeriod,1.f,30.f)},{"boostColorEnabled",settings.boostColorEnabled},{"boostColorRainbow",settings.boostColorRainbow},{"boostColor",settings.boostColor},{"boostColorPeriod",std::clamp(settings.boostColorPeriod,1.f,30.f)}}.dump(2);out.close();
     if(!out||!MoveFileExW(temp.c_str(),path.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH)){error="Appearance settings could not be saved.";return false;}NotifyLobbyAppearanceChanged();return true;
 }catch(...){error="Appearance settings could not be saved.";return false;}
+void ResetFakeWalletBalance(){
+    std::error_code ec;
+    const auto path=Folder().parent_path()/L"Appearance"/L"fake-wallet-balance.json";
+    std::filesystem::remove(path,ec);
+}
 std::pair<bool,std::string> PrepareAppearance(const std::filesystem::path& game,const std::filesystem::path& assets){
     const auto s=LoadAppearance();
 #if ROCKETSWAP_LIVE_GAME_BRIDGE

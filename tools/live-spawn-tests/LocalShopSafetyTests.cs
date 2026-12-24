@@ -1,4 +1,5 @@
 using System.Collections.Specialized;
+using System.Reflection;
 using System.Text;
 using Newtonsoft.Json.Linq;
 using Rocket_Swap;
@@ -33,7 +34,38 @@ internal static class LocalShopSafetyTests
                     ["ExpectedPrice"] = new JArray(new JObject { ["Id"] = currencyId, ["Amount"] = amount })
                 }.ToString());
 
-            // 1. Disabled at launch: never intercepts real purchases.
+            var cacheCatalogueMethod = typeof(ProductDeliveryRelay).GetMethod(
+                "CacheShopCatalogueResponse", BindingFlags.NonPublic | BindingFlags.Instance)!;
+
+            void SeedShopOffer(ProductDeliveryRelay relay, int shopId = 10, int costId = 20, int price = 500, int productId = 23)
+            {
+                var catalogue = new JObject
+                {
+                    ["Result"] = new JObject
+                    {
+                        ["Catalogues"] = new JArray(new JObject
+                        {
+                            ["ShopID"] = shopId,
+                            ["ShopItems"] = new JArray(new JObject
+                            {
+                                ["Costs"] = new JArray(new JObject
+                                {
+                                    ["ID"] = costId,
+                                    ["Price"] = new JArray(new JObject { ["Id"] = 13, ["Amount"] = price })
+                                }),
+                                ["DeliverableProducts"] = new JArray(new JObject
+                                {
+                                    ["ProductID"] = productId,
+                                    ["Attributes"] = new JArray()
+                                })
+                            })
+                        })
+                    }
+                };
+                cacheCatalogueMethod.Invoke(relay, new object[] { Encoding.UTF8.GetBytes(catalogue.ToString()) });
+            }
+
+            // 1a. Disabled at launch + NO valid shop token: does not intercept.
             File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0}");
             using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
             {
@@ -41,23 +73,70 @@ internal static class LocalShopSafetyTests
                 relay.AppearanceSettingsPath = settingsPath;
                 relay.LocalWalletBalancePath = balancePath;
                 bool handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500),
+                    "Shops/PurchaseItemFromShop 2", new NameValueCollection(), MakePurchaseBody(13, 500),
                     out _, out _, out _, out _);
-                Check(!handled, "Disabled fake credits should not intercept purchases.");
+                Check(!handled, "Disabled fake credits without a valid shop token should not intercept.");
             }
 
-            // 2. Enabled at launch -> stays latched even if settings.json is toggled off, damaged, or locked mid-session.
-            string initialSettings = "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"headlightsColor\":\"112233\"}";
+            // 1b. RocketSwap reopened while game still has shop hook (valid PsyInventoryToken) after fake credits were turned off:
+            //     MUST cancel locally with Error, NEVER forward to Psyonix!
+            File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true}");
+            using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
+            {
+                relay.InventoryCapability = () => token;
+                relay.AppearanceSettingsPath = settingsPath;
+                relay.LocalWalletBalancePath = balancePath;
+                bool handled = relay.TryHandleLocalShopPurchase(
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500),
+                    out int status, out _, out _, out byte[] resp);
+                Check(handled && status == 200, "Valid PsyInventoryToken purchase when fake credits are off fell through to Psyonix.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Expected local Error cancellation when fake credits are off.");
+            }
+
+            // 1c. settings.json damaged/corrupted at first check with valid PsyInventoryToken:
+            //     MUST cancel locally with Error, NEVER forward to Psyonix!
+            File.WriteAllText(settingsPath, "{corrupted-json");
+            using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
+            {
+                relay.InventoryCapability = () => token;
+                relay.AppearanceSettingsPath = settingsPath;
+                relay.LocalWalletBalancePath = balancePath;
+                bool handled = relay.TryHandleLocalShopPurchase(
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500),
+                    out int status, out _, out _, out byte[] resp);
+                Check(handled && status == 200, "Valid PsyInventoryToken purchase with damaged settings.json fell through to Psyonix.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Expected local Error cancellation when settings.json is damaged.");
+            }
+
+            // 1d. Legacy v2.8.5 settings with creditsEnabled=true but fakeCreditsDisclaimerAccepted missing/false:
+            //     MUST treat as disabled and cancel purchase locally!
+            File.WriteAllText(settingsPath, "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0}");
+            using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
+            {
+                relay.InventoryCapability = () => token;
+                relay.AppearanceSettingsPath = settingsPath;
+                relay.LocalWalletBalancePath = balancePath;
+                SeedShopOffer(relay);
+                bool handled = relay.TryHandleLocalShopPurchase(
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500),
+                    out int status, out _, out _, out byte[] resp);
+                Check(handled && status == 200, "Purchase without accepted disclaimer fell through to Psyonix.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Expected cancellation when fakeCreditsDisclaimerAccepted is not true.");
+            }
+
+            // 2. Enabled + disclaimer accepted -> stays latched even if settings.json is toggled off or damaged mid-session.
+            string initialSettings = "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true,\"headlightsColor\":\"112233\"}";
             File.WriteAllText(settingsPath, initialSettings);
             using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
             {
                 relay.InventoryCapability = () => token;
                 relay.AppearanceSettingsPath = settingsPath;
                 relay.LocalWalletBalancePath = balancePath;
+                SeedShopOffer(relay, shopId: 10, costId: 20, price: 500, productId: 23);
 
                 // First purchase latches the session and writes balance only to fake-wallet-balance.json.
                 bool handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500),
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500, 10, 20),
                     out int status, out _, out _, out byte[] resp);
                 Check(handled && status == 200, "Initial local purchase failed.");
                 var doc = JObject.Parse(Encoding.UTF8.GetString(resp));
@@ -69,10 +148,19 @@ internal static class LocalShopSafetyTests
                 var balDoc = JObject.Parse(File.ReadAllText(balancePath));
                 Check(balDoc.Value<int>("creditsAmount") == 1500, "Balance file did not persist remaining credits (expected 1500).");
 
+                // Unknown shop item (costId 999 not in cached shop catalogue): MUST cancel locally and NOT deduct credits!
+                handled = relay.TryHandleLocalShopPurchase(
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500, 10, 999),
+                    out status, out _, out _, out resp);
+                Check(handled && status == 200, "Unknown shop item fell through to Psyonix.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Unknown shop item did not return an Error payload.");
+                balDoc = JObject.Parse(File.ReadAllText(balancePath));
+                Check(balDoc.Value<int>("creditsAmount") == 1500, "Unknown shop item deducted credits (expected 1500).");
+
                 // Mid-session toggle OFF in settings.json: must STILL stay local and never forward to Psyonix!
                 File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0}");
                 handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 400),
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 400, 10, 20),
                     out status, out _, out _, out resp);
                 Check(handled && status == 200, "Toggling settings.json off mid-session allowed purchase to fall through to Psyonix.");
                 doc = JObject.Parse(Encoding.UTF8.GetString(resp));
@@ -81,7 +169,7 @@ internal static class LocalShopSafetyTests
                 // Mid-session corrupt settings.json: must STILL stay local!
                 File.WriteAllText(settingsPath, "{not-valid-json");
                 handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 100),
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 100, 10, 20),
                     out status, out _, out _, out resp);
                 Check(handled && status == 200, "Corrupted settings.json mid-session allowed purchase to fall through.");
 
@@ -101,14 +189,14 @@ internal static class LocalShopSafetyTests
 
                 // Missing token while fake credits are active: MUST cancel locally with Error!
                 handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", new NameValueCollection(), MakePurchaseBody(13, 100),
+                    "Shops/PurchaseItemFromShop 2", new NameValueCollection(), MakePurchaseBody(13, 100, 10, 20),
                     out status, out _, out _, out resp);
                 Check(handled, "Missing token fell through to Psyonix while fake credits were active.");
                 Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Missing token did not return an Error payload.");
 
                 // Esports tokens / unknown currency while fake credits are active: MUST cancel locally with Error!
                 handled = relay.TryHandleLocalShopPurchase(
-                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(10, 300),
+                    "Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(10, 300, 10, 20),
                     out status, out _, out _, out resp);
                 Check(handled, "Esports token purchase fell through to Psyonix while fake credits were active.");
                 Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Esports token purchase did not return an Error payload.");
@@ -119,7 +207,7 @@ internal static class LocalShopSafetyTests
                 Check(!relay.IsTournamentCurrencyId(10), "Esports ID 10 was falsely treated as tournament currency.");
             }
 
-            Console.WriteLine("PASS: LocalShopSafetyTests (latched session, fail-closed errors, separate balance file, strict tournament currency ID).");
+            Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, latched session, separate balance file).");
         }
         finally
         {

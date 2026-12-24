@@ -34,7 +34,8 @@ def prepare(args):
             appearance_cfg=state.parent/'Appearance'/'settings.json'
             if appearance_cfg.exists():
                 raw_cfg=json.loads(appearance_cfg.read_text('utf-8'))
-                shop_enabled=bool(raw_cfg.get('creditsEnabled',False) or raw_cfg.get('tournamentCreditsEnabled',False))
+                accepted=bool(raw_cfg.get('fakeCreditsDisclaimerAccepted',False))
+                shop_enabled=accepted and bool(raw_cfg.get('creditsEnabled',False) or raw_cfg.get('tournamentCreditsEnabled',False))
         except Exception:
             shop_enabled=False
         inventory_package.build(source,target,args.keys,capability,work,developer,shop_enabled=shop_enabled)

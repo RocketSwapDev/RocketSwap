@@ -23,6 +23,7 @@ struct AppearanceSettings{
 };
 AppearanceSettings LoadAppearance();
 bool SaveAppearance(const AppearanceSettings&,std::string&);
+void ResetFakeWalletBalance();
 std::pair<bool,std::string> PrepareAppearance(const std::filesystem::path&,const std::filesystem::path&);
 std::pair<bool,std::string> RestoreAppearance(const std::filesystem::path&);
 }

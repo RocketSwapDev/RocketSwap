@@ -115,6 +115,8 @@ internal sealed partial class ProductDeliveryRelay
             if (string.IsNullOrEmpty(AppearanceSettingsPath) || !File.Exists(AppearanceSettingsPath))
                 return (false, 0, false, 0);
             var obj = JObject.Parse(File.ReadAllText(AppearanceSettingsPath));
+            if (obj.Value<bool?>("fakeCreditsDisclaimerAccepted") != true)
+                return (false, 0, false, 0);
             bool ce = obj.Value<bool?>("creditsEnabled") == true;
             int ca = Math.Clamp(obj.Value<int?>("creditsAmount") ?? 0, 0, 2000000000);
             bool te = obj.Value<bool?>("tournamentCreditsEnabled") == true;
@@ -506,7 +508,12 @@ internal sealed partial class ProductDeliveryRelay
         lock (shopWalletGate)
         {
             EnsureSessionWalletLatched();
-            if (!sessionCreditsEnabled && !sessionTourEnabled) return false;
+            bool validToken = HasValidShopToken(headers);
+
+            // The shop hook is only injected when fake credits were enabled at launch.
+            // Any purchase arriving with a valid PsyInventoryToken must NEVER be
+            // forwarded to Psyonix, even if settings.json is off, locked, or damaged.
+            if (!validToken && !sessionCreditsEnabled && !sessionTourEnabled) return false;
 
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             string timeText = now.ToString(CultureInfo.InvariantCulture);
@@ -528,8 +535,11 @@ internal sealed partial class ProductDeliveryRelay
                 return true;
             }
 
-            if (!HasValidShopToken(headers))
+            if (!validToken)
                 return CancelLocal("ShopPurchaseBlocked", "Fake credits purchase cancelled locally (missing or invalid session token).", out responseBody, out psySig);
+
+            if (!sessionCreditsEnabled && !sessionTourEnabled)
+                return CancelLocal("ShopPurchaseBlocked", "Fake credits are disabled or settings could not be verified; purchase cancelled locally.", out responseBody, out psySig);
 
             JObject req;
             try { req = JObject.Parse(Encoding.UTF8.GetString(requestBody)); }
@@ -563,18 +573,25 @@ internal sealed partial class ProductDeliveryRelay
             if (!useCredits && !useTour)
                 return CancelLocal("ShopPurchaseBlocked", "Purchases for this currency are blocked while Fake Credits mode is active.", out responseBody, out psySig);
 
+            // For normal Item Shop purchases, refuse unknown items instead of charging
+            // credits and falling back to a random or empty reward.
+            if (useCredits && (offer == null || offer.IsCrate || offer.DeliverableProducts.Count == 0))
+                return CancelLocal("ShopItemUnknown", "Shop item was not found in the cached shop catalogue; purchase cancelled locally.", out responseBody, out psySig);
+
             long totalCost = (long)unitPrice * count;
             int currentBalance = useCredits ? sessionCreditsAmount : sessionTourAmount;
             if (totalCost > currentBalance)
                 return CancelLocal("ShopNotEnoughCurrency", "Not enough currency", out responseBody, out psySig);
+
+            var purchased = BuildPurchasedProducts(offer, count, now);
+            if (purchased.Count == 0)
+                return CancelLocal("ShopItemUnknown", "Could not resolve any item for this purchase; purchase cancelled locally.", out responseBody, out psySig);
 
             int newBalance = (int)(currentBalance - totalCost);
             if (useCredits) sessionCreditsAmount = newBalance;
             else sessionTourAmount = newBalance;
             SaveLocalWalletBalance();
             inGameBalanceByCurrency[currencyId] = newBalance;
-
-            var purchased = BuildPurchasedProducts(offer, count, now);
 
             // Persist in RocketSwap's local spawned inventory registry so items stay in the garage!
             if (purchased.Count > 0 && !string.IsNullOrWhiteSpace(registryPath))
