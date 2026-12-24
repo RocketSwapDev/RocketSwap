@@ -1035,10 +1035,11 @@ public:
         return ApplyVariants(variants, *first, added, skipped);
     }
     bool RefreshSpawnedItems() override {
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         return SyncPrivateMatchLoadout();
     }
-    const std::vector<SpawnedLocalItem>& SpawnedItems() const override {
+    std::vector<SpawnedLocalItem> SpawnedItems() const override {
+        std::lock_guard<std::mutex> lock(spawnedCacheMutex_);
         auto path = LocalStateFolder() / L"spawned-local-products.json";
         try {
             if (!std::filesystem::is_regular_file(path) && std::filesystem::is_regular_file(path.wstring() + L".bak"))
@@ -1102,7 +1103,7 @@ public:
             lastError_ = toolError.empty() ? "The local item could not be removed." : toolError;
             return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         if (!SyncPrivateMatchLoadout()) return false;
         return true;
     }
@@ -1160,7 +1161,7 @@ public:
         } catch (...) {
             lastError_ = "The bulk removal helper returned an unreadable result."; return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         if (!SyncPrivateMatchLoadout()) return false;
         return true;
     }
@@ -1215,7 +1216,7 @@ private:
         } catch (...) {
             lastError_ = "The bulk inventory helper returned an unreadable result."; return false;
         }
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         return SyncPrivateMatchLoadout();
     }
     bool SpawnLiveVariants(const nlohmann::json& variants, std::size_t& added, std::size_t& skipped) {
@@ -1226,7 +1227,7 @@ private:
         }
         wchar_t response[4096]{};
         const int code = runtime.spawnLive(Wide(variants.dump()).c_str(), response, static_cast<int>(std::size(response)));
-        spawnedCacheReady_ = false;
+        InvalidateSpawnedCache();
         try {
             const auto result = nlohmann::json::parse(Narrow(response));
             if (code != 0 || !result.value("success", false)) {
@@ -1407,8 +1408,14 @@ private:
         return nullptr;
     }
 
+    void InvalidateSpawnedCache() const {
+        std::lock_guard<std::mutex> lock(spawnedCacheMutex_);
+        spawnedCacheReady_ = false;
+    }
+
     std::vector<Loadout> loadouts_;
     std::string lastError_;
+    mutable std::mutex spawnedCacheMutex_;
     mutable std::vector<SpawnedLocalItem> spawnedCache_;
     mutable std::filesystem::file_time_type spawnedCacheWrite_{};
     mutable bool spawnedCacheReady_ = false;

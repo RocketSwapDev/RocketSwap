@@ -119,6 +119,7 @@ internal sealed partial class ProductDeliveryRelay
             psyTime = now.ToString(CultureInfo.InvariantCulture);
 
             var drops = new List<JObject>();
+            var consumedIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var catalog = LoadDropEquipableCatalog();
             foreach (var entry in matched)
             {
@@ -162,10 +163,26 @@ internal sealed partial class ProductDeliveryRelay
                     ["UpdatedTimestamp"] = now,
                     ["Attributes"] = attrs
                 });
+                consumedIds.Add(entry.InstanceId);
+            }
+
+            if (drops.Count == 0)
+            {
+                var errorDoc = new JObject
+                {
+                    ["Error"] = new JObject
+                    {
+                        ["Type"] = "ContainerUnlockFailed",
+                        ["Message"] = "Could not load the drop item catalog; drop was preserved."
+                    }
+                };
+                responseBody = Encoding.UTF8.GetBytes(errorDoc.ToString(Formatting.None));
+                psySig = Sign(psyTime, responseBody);
+                log?.Invoke($"Drops: failed to roll any item for {matched.Count} spawned drop(s); drop(s) preserved.", true);
+                return true;
             }
 
             // Consume the opened drop(s) and persist the unboxed item(s) in RocketSwap's registry.
-            var consumedIds = matched.Select(m => m.InstanceId).ToHashSet(StringComparer.OrdinalIgnoreCase);
             if (!string.IsNullOrWhiteSpace(registryPath))
             {
                 try

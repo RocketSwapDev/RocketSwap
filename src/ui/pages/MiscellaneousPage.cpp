@@ -2336,8 +2336,9 @@ void MiscellaneousPage::DrawFakeDrops(const ImRect& content, PageContext& contex
             dropBusy_ = true;
             dropTask_ = std::async(std::launch::async, [loadouts, pid, name, toDelete] {
                 loadouts->RefreshSpawnedItems();
+                const auto snapshot = loadouts->SpawnedItems();
                 int removed = 0;
-                for (const auto& item : loadouts->SpawnedItems()) {
+                for (const auto& item : snapshot) {
                     if (item.productId == pid) {
                         if (loadouts->RemoveSpawned(item)) {
                             removed++;
