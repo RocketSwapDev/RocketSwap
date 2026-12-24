@@ -236,7 +236,41 @@ internal static class LocalShopSafetyTests
                 Check(!relay.IsTournamentCurrencyId(10), "Esports ID 10 was falsely treated as tournament currency.");
             }
 
-            Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, latched session, separate balance file).");
+            // 4. Fake-shop-purchased items must NOT be injected (so they don't appear Owned in the shop) when fake credits are OFF,
+            //    while normal spawned items continue to load normally.
+            var savedItems = LocalProductRegistry.Read(registryPath);
+            var shopItem = savedItems.OfType<JObject>().FirstOrDefault(p => p.Value<bool?>("FakeShopPurchase") == true);
+            Check(shopItem != null, "Purchased fake-shop item was not tagged with FakeShopPurchase=true.");
+            var normalSpawned = new JObject
+            {
+                ["ProductID"] = 4284,
+                ["InstanceID"] = Guid.NewGuid().ToString("N"),
+                ["SeriesID"] = 1,
+                ["Attributes"] = new JArray()
+            };
+            LocalProductRegistry.Update(registryPath, items => items.Add(normalSpawned));
+
+            File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true}");
+            using (var relayOff = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
+            {
+                relayOff.AppearanceSettingsPath = settingsPath;
+                relayOff.LocalWalletBalancePath = balancePath;
+                Check(!relayOff.ShouldIncludeLocalProduct(shopItem!), "Fake-shop item was included while fake credits are OFF.");
+                Check(relayOff.ShouldIncludeLocalProduct(normalSpawned), "Normal spawned item was excluded while fake credits are OFF.");
+
+                var injector = typeof(ProductDeliveryRelay).GetField("injector", BindingFlags.NonPublic | BindingFlags.Instance)!.GetValue(relayOff)!;
+                var tryMutate = injector.GetType().GetMethod("TryMutate", BindingFlags.NonPublic | BindingFlags.Instance)!;
+                object[] invArgs = { "Products/GetPlayerProducts v2", "shop-off-check", "12345",
+                    Encoding.UTF8.GetBytes("{\"Result\":{\"ProductData\":[]}}"), null!, null! };
+                bool mutated = (bool)tryMutate.Invoke(injector, invArgs)!;
+                Check(mutated, "Normal spawned item was not injected when fake credits are OFF.");
+                var visibleIds = JObject.Parse(Encoding.UTF8.GetString((byte[])invArgs[4]))["Result"]!["ProductData"]!
+                    .OfType<JObject>().Select(p => p.Value<string>("InstanceID")).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                Check(!visibleIds.Contains(shopItem!.Value<string>("InstanceID")!), "Fake-shop item appeared in GetPlayerProducts when fake credits are OFF.");
+                Check(visibleIds.Contains(normalSpawned.Value<string>("InstanceID")!), "Normal spawned item missing from GetPlayerProducts when fake credits are OFF.");
+            }
+
+            Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, hidden when off, latched session, separate balance file).");
         }
         finally
         {

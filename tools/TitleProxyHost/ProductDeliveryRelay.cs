@@ -41,7 +41,8 @@ namespace Rocket_Swap
             this.log = log;
             injector = new ProductInjector(pendingPath, registryPath) {
                 ReportError = log,
-                SuppressInventoryInstance = instance => livePendingInstances.ContainsKey(instance)
+                SuppressInventoryInstance = instance => livePendingInstances.ContainsKey(instance),
+                IncludeProduct = ShouldIncludeLocalProduct
             };
             upstream = new HttpClient(new SocketsHttpHandler
             {
@@ -327,6 +328,7 @@ namespace Rocket_Swap
             private readonly HashSet<string> localPlayerIds = new(StringComparer.OrdinalIgnoreCase);
             internal Action<string, bool> ReportError;
             internal Func<string, bool> SuppressInventoryInstance;
+            internal Func<JObject, bool> IncludeProduct;
 
             internal ProductInjector(string pendingPath, string registryPath)
             {
@@ -514,7 +516,8 @@ namespace Rocket_Swap
                 // Queued rewards must reach RewardResult before any inventory
                 // refresh can classify them as existing/seen products.
                 foreach (JObject record in registered.OfType<JObject>()
-                    .Where(record => record.Value<bool?>("DeliveryPending") != true))
+                    .Where(record => record.Value<bool?>("DeliveryPending") != true &&
+                                     (IncludeProduct == null || IncludeProduct(record))))
                     Add(products, record.ToObject<PendingProduct>());
                 bool pendingLoaded = false;
                 if (File.Exists(pendingPath))

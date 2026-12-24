@@ -487,6 +487,17 @@ internal sealed partial class ProductDeliveryRelay
         return list;
     }
 
+    internal bool ShouldIncludeLocalProduct(JObject product)
+    {
+        if (product == null) return false;
+        if (product.Value<bool?>("FakeShopPurchase") != true) return true;
+        lock (shopWalletGate)
+        {
+            EnsureSessionWalletLatched();
+            return sessionCreditsEnabled || sessionTourEnabled;
+        }
+    }
+
     internal static bool IsPurchaseOrSpendService(string service)
     {
         if (string.IsNullOrWhiteSpace(service)) return false;
@@ -637,7 +648,12 @@ internal sealed partial class ProductDeliveryRelay
                 {
                     LocalProductRegistry.Update(registryPath, items =>
                     {
-                        foreach (var prod in purchased) items.Add(prod.DeepClone());
+                        foreach (var prod in purchased)
+                        {
+                            var stored = (JObject)prod.DeepClone();
+                            stored["FakeShopPurchase"] = true;
+                            items.Add(stored);
+                        }
                     });
                     LocalProductRegistry.RecordSession(registryPath, purchased);
                 }
