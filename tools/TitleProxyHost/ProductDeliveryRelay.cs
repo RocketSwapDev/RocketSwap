@@ -236,6 +236,7 @@ namespace Rocket_Swap
                 byte[] payload = message.ToArray();
                 if (!clientToServer) PingConnectionObserver.Observe(payload);
                 if (clientToServer && ConsumeLiveReply(source, payload, session)) continue;
+                if (clientToServer && ShouldBlockClientWebSocketPurchase(payload)) continue;
                 if (clientToServer) injector.ObserveEnvelope(payload);
                 else if (injector.TryMutateEnvelope(payload, out byte[] mutated)) payload = mutated;
                 if (!clientToServer) {

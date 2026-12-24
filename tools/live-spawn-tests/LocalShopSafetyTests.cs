@@ -201,6 +201,35 @@ internal static class LocalShopSafetyTests
                 Check(handled, "Esports token purchase fell through to Psyonix while fake credits were active.");
                 Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Esports token purchase did not return an Error payload.");
 
+                // All other real-currency purchase RPCs (Rocket Pass, Blueprints, MTX) MUST be blocked locally
+                // whether they arrive with PsyInventoryToken (hooked WS->HTTP) or without (direct HTTP)!
+                string[] otherPurchaseServices = {
+                    "RocketPass/PurchasePremium 1",
+                    "RocketPass/PurchaseTiers 1",
+                    "Products/Blueprint/BuildBlueprint 1",
+                    "Microtransaction/StartPurchase 1",
+                    "Microtransaction/FinalizePurchase 1"
+                };
+                foreach (string otherSvc in otherPurchaseServices)
+                {
+                    handled = relay.TryHandleLocalShopPurchase(
+                        otherSvc, ValidHeaders(), Encoding.UTF8.GetBytes("{}"),
+                        out status, out _, out _, out resp);
+                    Check(handled && status == 200, otherSvc + " (with token) fell through to Psyonix.");
+                    Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, otherSvc + " (with token) did not return an Error payload.");
+
+                    handled = relay.TryHandleLocalShopPurchase(
+                        otherSvc, new NameValueCollection(), Encoding.UTF8.GetBytes("{}"),
+                        out status, out _, out _, out resp);
+                    Check(handled && status == 200, otherSvc + " (direct HTTP) fell through to Psyonix.");
+                    Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, otherSvc + " (direct HTTP) did not return an Error payload.");
+
+                    byte[] wsFrame = Encoding.ASCII.GetBytes("PsyService: " + otherSvc + "\r\nPsyRequestID: 1\r\n\r\n{}");
+                    Check(relay.ShouldBlockClientWebSocketPurchase(wsFrame), otherSvc + " WebSocket frame was not blocked.");
+                }
+                Check(!relay.ShouldBlockClientWebSocketPurchase(Encoding.ASCII.GetBytes("PsyService: Shops/GetPlayerWallet 1\r\n\r\n{}")),
+                    "Read-only Shops/GetPlayerWallet WebSocket frame was falsely blocked.");
+
                 // 3. IsTournamentCurrencyId must NOT accept arbitrary unknown currency IDs.
                 Check(!relay.IsTournamentCurrencyId(999), "Unknown currency ID 999 was falsely treated as tournament currency.");
                 Check(!relay.IsTournamentCurrencyId(13), "Credits ID 13 was falsely treated as tournament currency.");

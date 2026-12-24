@@ -141,24 +141,38 @@ def changes(p, capability, shop_enabled=False):
     index,r=checked('HandleWebSocketConnect');result[index]=prefix(r,static_timer('Set',number(1.0),bytes_code(b'\x27')))
     index,r=checked('Dispose');result[index]=prefix(r,static_timer('Clear'),(47,))
     # Acknowledgements for our inbox never enter the official WebSocket.
-    # Only add the Shops/PurchaseItemFromShop redirect when Fake Credits or Fake
-    # Tournament Credits were enabled at launch so disabled sessions never touch the shop.
+    # Only add purchase/blueprint interception when Fake Credits or Fake
+    # Tournament Credits were enabled at launch so disabled sessions stay stock.
     index,r=checked('SendMessage');param=ref(0x2b,paths['PsyNetConnection_X.SendMessage.Message'])
     reply=context(header(param),call(-570,text('PsyResponseID')),-1164)
-    start=Script();start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
+    start=Script()
     if shop_enabled:
         service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
-        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_shop')
+        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_purchase')
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
         start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
         start.add(set_header(param,'PsyInventoryToken',capability))
         start.add(bytes_code(b'\x04')+value(http_send(param)))
-        start.mark('check_shop')
-        start.unless(native(0xcc,native(0x80,service_hdr,integer(26)),text('Shops/PurchaseItemFromShop')),'stock')
+        # Intercept ALL purchase and blueprint-build RPCs (Item Shop, Bundles,
+        # Tournament Cups, Rocket Pass Premium/Tiers, Blueprints, MTX) so none
+        # can ever reach the official PsyNet WebSocket while Fake Credits are on.
+        start.mark('check_purchase')
+        start.unless(native(0x9b,native(0xd1,service_hdr,text('Purchase'),bytes_code(b'\x28'),bytes_code(b'\x27'),integer(-1)),integer(-1)),'check_blueprint')
+        start.jump('intercept_purchase')
+        start.mark('check_blueprint')
+        start.unless(native(0x9b,native(0xd1,service_hdr,text('BuildBlueprint'),bytes_code(b'\x28'),bytes_code(b'\x27'),integer(-1)),integer(-1)),'stock')
+        start.mark('intercept_purchase')
+        # Fail closed: if HttpMessenger is unavailable, drop the purchase
+        # (return None) instead of letting it fall through to the WebSocket.
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'drop_purchase')
         start.add(value(context(header(param),call(-567,field('Headers')))))
         start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
         start.add(set_header(param,'PsyInventoryToken',capability))
         start.add(bytes_code(b'\x04')+value(http_send(param)))
+        start.mark('drop_purchase')
+        start.add(bytes_code(b'\x04\x2a'))
     else:
+        start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
         start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'stock')
         start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
         start.add(set_header(param,'PsyInventoryToken',capability))

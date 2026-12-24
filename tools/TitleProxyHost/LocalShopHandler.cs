@@ -487,6 +487,41 @@ internal sealed partial class ProductDeliveryRelay
         return list;
     }
 
+    internal static bool IsPurchaseOrSpendService(string service)
+    {
+        if (string.IsNullOrWhiteSpace(service)) return false;
+        string svc = service.Split(' ', 2)[0];
+        return svc.Contains("Purchase", StringComparison.OrdinalIgnoreCase) ||
+               svc.Contains("BuildBlueprint", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal bool ShouldBlockClientWebSocketPurchase(byte[] payload)
+    {
+        if (payload == null || payload.Length == 0) return false;
+        lock (shopWalletGate)
+        {
+            EnsureSessionWalletLatched();
+            if (!sessionCreditsEnabled && !sessionTourEnabled) return false;
+        }
+        try
+        {
+            int headerEnd = Encoding.ASCII.GetString(payload, 0, Math.Min(payload.Length, 4096)).IndexOf("\r\n\r\n", StringComparison.Ordinal);
+            string head = Encoding.ASCII.GetString(payload, 0, headerEnd >= 0 ? headerEnd : Math.Min(payload.Length, 4096));
+            foreach (string line in head.Split("\r\n"))
+            {
+                if (!line.StartsWith("PsyService:", StringComparison.OrdinalIgnoreCase)) continue;
+                string svc = line.Substring("PsyService:".Length).Trim();
+                if (IsPurchaseOrSpendService(svc))
+                {
+                    log?.Invoke("Shop: blocked WebSocket purchase RPC while Fake Credits mode is active: " + svc, true);
+                    return true;
+                }
+            }
+        }
+        catch { }
+        return false;
+    }
+
     internal bool TryHandleLocalShopPurchase(
         string service,
         NameValueCollection headers,
@@ -501,9 +536,8 @@ internal sealed partial class ProductDeliveryRelay
         psySig = "";
         responseBody = Array.Empty<byte>();
 
-        if (string.IsNullOrWhiteSpace(service)) return false;
+        if (!IsPurchaseOrSpendService(service)) return false;
         string svc = service.Split(' ', 2)[0];
-        if (!svc.Equals("Shops/PurchaseItemFromShop", StringComparison.OrdinalIgnoreCase)) return false;
 
         lock (shopWalletGate)
         {
@@ -540,6 +574,9 @@ internal sealed partial class ProductDeliveryRelay
 
             if (!sessionCreditsEnabled && !sessionTourEnabled)
                 return CancelLocal("ShopPurchaseBlocked", "Fake credits are disabled or settings could not be verified; purchase cancelled locally.", out responseBody, out psySig);
+
+            if (!svc.Equals("Shops/PurchaseItemFromShop", StringComparison.OrdinalIgnoreCase))
+                return CancelLocal("ShopPurchaseBlocked", "Real-currency purchases (Blueprints, Rocket Pass, MTX) are blocked while Fake Credits mode is active.", out responseBody, out psySig);
 
             JObject req;
             try { req = JObject.Parse(Encoding.UTF8.GetString(requestBody)); }

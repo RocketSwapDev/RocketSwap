@@ -162,10 +162,11 @@ void ResetFakeWalletBalance(){
 }
 std::pair<bool,std::string> PrepareAppearance(const std::filesystem::path& game,const std::filesystem::path& assets){
     const auto s=LoadAppearance();
+    const bool fakeCreditsActive=s.fakeCreditsDisclaimerAccepted&&(s.creditsEnabled||s.tournamentCreditsEnabled);
 #if ROCKETSWAP_LIVE_GAME_BRIDGE
-    if(!s.creditsEnabled&&!s.tournamentCreditsEnabled)return {true,""};
+    if(!fakeCreditsActive)return {true,""};
 #else
-    if(!s.headlightsEnabled&&!s.creditsEnabled&&!s.tournamentCreditsEnabled)return {true,""};
+    if(!s.headlightsEnabled&&!fakeCreditsActive)return {true,""};
 #endif
     auto result=Run(assets,game,{},false,false,true);
     // Credits are cosmetic: say they were left out and let the launch continue.
