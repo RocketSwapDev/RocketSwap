@@ -141,14 +141,46 @@ def changes(p, capability):
     index,r=checked('HandleWebSocketConnect');result[index]=prefix(r,static_timer('Set',number(1.0),bytes_code(b'\x27')))
     index,r=checked('Dispose');result[index]=prefix(r,static_timer('Clear'),(47,))
     # Acknowledgements for our inbox never enter the official WebSocket.
+    # Spawned Drop unlocks (non-Psyonix GUIDs) route through the local HTTP relay
+    # while real Psyonix Drops stay on the untouched official WebSocket.
     index,r=checked('SendMessage');param=ref(0x2b,paths['PsyNetConnection_X.SendMessage.Message'])
     reply=context(header(param),call(-570,text('PsyResponseID')),-1164)
+    service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
     start=Script();start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
-    start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'stock')
+    start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_unlock')
     start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
     start.add(set_header(param,'PsyInventoryToken',capability))
     start.add(bytes_code(b'\x04')+value(http_send(param)))
+    start.mark('check_unlock')
+    start.unless(native(0xcc,native(0x80,service_hdr,integer(24)),text('Products/UnlockContainer')),'stock')
+    unlock_body=value(context(param,call(paths['PsyNetMessage_X.GetBodyText']),paths['PsyNetMessage_X.GetBodyText.ReturnValue']))
+    start.unless(native(0x9a,native(0xd1,unlock_body,text('0000000000000000'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'stock')
+    start.add(value(context(header(param),call(-567,field('Headers')))))
+    start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
+    start.add(set_header(param,'PsyInventoryToken',capability))
+    start.add(bytes_code(b'\x04')+value(http_send(param)))
     start.mark('stock');result[index]=prefix(r,start.finish(),(1,51))
+    # Passively mirror container drop tables to TitleProxyHost after Rocket League
+    # finishes processing them on the official WebSocket.
+    recv_idx=paths.get('PsyNetConnection_X.ReceiveMessage')
+    if recv_idx is not None:
+        recv_raw=p.object_data(p.exports[recv_idx-1])
+        recv_mem,recv_sz=struct.unpack_from('<II',recv_raw,40)
+        recv_stock=recv_raw[48:48+recv_sz]
+        if recv_stock.endswith(b'\x04\x0b\x4c'):
+            msg_param=ref(0x2b,paths['PsyNetConnection_X.ReceiveMessage.Message'])
+            body_text=value(context(msg_param,call(paths['PsyNetMessage_X.GetBodyText']),paths['PsyNetMessage_X.GetBodyText.ReturnValue']))
+            recv_s=Script()
+            recv_s.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'recv_done')
+            recv_s.unless(native(0x9b,native(0xd1,body_text,text('ContainerDrops'),bytes_code(b'\x28'),bytes_code(b'\x28'),integer(-1)),integer(-1)),'recv_done')
+            recv_s.add(set_header(msg_param,'PsyService','RocketSwap/DropCache 1'))
+            recv_s.add(set_header(msg_param,'PsyInventoryToken',capability))
+            recv_s.add(value(http_send(msg_param)))
+            recv_s.mark('recv_done');recv_s.add(bytes_code(b'\x04\x0b\x4c'))
+            extra=recv_s.finish(recv_mem-3)
+            recv_out=bytearray(recv_raw[:48]+recv_stock[:-3]+extra.data+recv_raw[48+recv_sz:])
+            struct.pack_into('<II',recv_out,40,recv_mem-3+extra.memory,recv_sz-3+len(extra.data))
+            result[recv_idx]=bytes(recv_out)
     # Return OnlinePlayer.PlayerName from LocalPlayer_X.GetNickname when non-empty
     # so live lobby name changes propagate into ?Name= on server travel (server-sided)
     # without dropping the active PsyNet party connection.

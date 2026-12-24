@@ -1027,7 +1027,8 @@ public:
             if (!first) first = &item;
             const auto key = (static_cast<unsigned long long>(static_cast<unsigned int>(item.productId)) << 8) |
                              static_cast<unsigned int>(paintId);
-            if (seen.insert(key).second)
+            const bool stackableDrop = item.productId >= 5298 && item.productId <= 5303 && paintId == 0;
+            if (stackableDrop || seen.insert(key).second)
                 variants.push_back({{"productId", item.productId}, {"paintId", paintId}});
         }
         if (!first) { lastError_ = "The preset has no items."; return false; }
