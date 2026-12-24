@@ -4,8 +4,8 @@
 #include <utility>
 namespace rs::backend {
 struct AppearanceSettings{
-    bool headlightsEnabled=false,creditsEnabled=false;
-    int creditsAmount=0;
+    bool headlightsEnabled=false,creditsEnabled=false,tournamentCreditsEnabled=false;
+    int creditsAmount=0,tournamentCreditsAmount=0;
     std::string headlightsColor="5599FF";
     bool flipResetEnabled=false;
     std::string flipResetColor="C7CAFF";

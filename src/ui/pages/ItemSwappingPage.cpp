@@ -1752,6 +1752,39 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
             actions.Min.x+=m.md;
             ButtonOptions remove;remove.variant=ButtonVariant::Secondary;remove.disabled=updatingCredits_;
             if(Button("##deleteCredits",TakeLeft(actions,170.f*scale),"Delete credits",remove)){updateCredits(false,0);amount="0";}
+
+            SkipTop(area, m.lg);
+            auto tourPanel = TakeTop(area, 190.f * scale); Surface(tourPanel);
+            auto tourBody = Inset(tourPanel, m.xl, m.lg);
+            draw::TextIn(dl,type::Role::SectionTitle,TakeTop(tourBody,28.f*scale),c.textPrimary,"Tournament Credits");
+            draw::TextIn(dl,type::Role::Caption,TakeTop(tourBody,24.f*scale),c.textSecondary,
+                "Local display only. Saves for the next launch; tournament credits cannot be spent.");
+            SkipTop(tourBody,m.sm);
+            static std::string tourAmount = std::to_string(credits.tournamentCreditsAmount);
+            TextFieldOptions tourField; tourField.placeholder = "Tournament credit amount";
+            TextField("##cosmeticTournamentCreditsAmount",TakeTop(tourBody,36.f*scale),tourAmount,tourField);
+            int tourValue=0;bool tourValid=!tourAmount.empty() && tourAmount.size()<=10 &&
+                std::all_of(tourAmount.begin(),tourAmount.end(),[](unsigned char ch){return std::isdigit(ch)!=0;});
+            if(tourValid) { try { const auto parsed=std::stoll(tourAmount);tourValid=parsed<=2000000000; if(tourValid)tourValue=static_cast<int>(parsed); } catch(...) {tourValid=false;} }
+            SkipTop(tourBody,m.md);
+            auto tourActions=TakeTop(tourBody,36.f*scale);
+            auto updateTournamentCredits=[&](bool enabled,int nextAmount) {
+                if(updatingCredits_)return;
+                context.services.game->Refresh();
+                const bool live=context.services.game->Status().running;
+                auto* loadouts=context.services.loadouts;
+                updatingCredits_=true;
+                creditsTask_=std::async(std::launch::async,[loadouts,enabled,nextAmount,live] {
+                    auto settings=backend::LoadAppearance();settings.tournamentCreditsEnabled=enabled;settings.tournamentCreditsAmount=enabled?nextAmount:0;
+                    std::string error;if(!backend::SaveAppearance(settings,error))return std::make_pair(false,error);
+                    return std::make_pair(true,std::string(live?"Saved for the next launch through RocketSwap.":"Tournament credits saved for the next launch through RocketSwap."));
+                });
+            };
+            ButtonOptions tourSpawn;tourSpawn.variant=ButtonVariant::Primary;tourSpawn.disabled=!tourValid||updatingCredits_;
+            if(Button("##spawnTournamentCredits",TakeLeft(tourActions,220.f*scale),updatingCredits_?"Updating...":"Spawn tournament credits",tourSpawn))updateTournamentCredits(true,tourValue);
+            tourActions.Min.x+=m.md;
+            ButtonOptions tourRemove;tourRemove.variant=ButtonVariant::Secondary;tourRemove.disabled=updatingCredits_;
+            if(Button("##deleteTournamentCredits",TakeLeft(tourActions,220.f*scale),"Delete tournament credits",tourRemove)){updateTournamentCredits(false,0);tourAmount="0";}
         } else DrawGrid(area, context);
     }
 

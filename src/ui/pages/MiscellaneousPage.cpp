@@ -209,11 +209,12 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         Tool{"Boost Colors", "Customize your boost color or enable rainbow mode."},
         Tool{"Map Merge", "Play one arena's field inside another arena's surroundings."},
         Tool{"Aerial Trainer", "Match approaching ghost cars mid-air in Freeplay."},
+        Tool{"Fake Credits", "Toggle client-side Credits and Tournament Credits for Item Shop and Tournament Cups."},
     };
     // Flat display order without section headers (index 5 / Underglow removed).
     static constexpr std::array order{
         0, 1, 20, 21, 3, 10, 12, 13, 14, 16,
-        2, 4, 6, 15, 22, 23, 17, 18, 19, 7, 8, 9, 11
+        2, 4, 6, 15, 22, 23, 17, 18, 19, 7, 8, 9, 11, 24
     };
     if (selectedTab_ == 5) selectedTab_ = 0;
     area.Max.y = content.Max.y - m.pagePadY;
@@ -288,6 +289,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 21) DrawBoostColors(area, context);
     else if (selectedTab_ == 22) DrawMapMerge(area, context);
     else if (selectedTab_ == 23) DrawAerialTrainer(area, context);
+    else if (selectedTab_ == 24) DrawFakeCredits(area, context);
 
 }
 
@@ -2124,5 +2126,118 @@ void MiscellaneousPage::DrawBoostColors(const ImRect& content, PageContext&) {
     ReserveTo(area.Min.y + PageBottomPadding());
     EndScrollArea();
 }
+
+void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##miscFakeCredits", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto* dl = ImGui::GetWindowDrawList();
+    auto settings = backend::LoadAppearance();
+    if (!fakeCreditsLoaded_) {
+        fakeCreditsInput_ = std::to_string(settings.creditsAmount);
+        fakeTourCreditsInput_ = std::to_string(settings.tournamentCreditsAmount);
+        fakeCreditsLoaded_ = true;
+    }
+
+    auto save = [&](const char* toastMsg) {
+        std::string error;
+        if (!backend::SaveAppearance(settings, error)) {
+            PushToast(ToastTone::Error, "Fake Credits", error.c_str());
+        } else if (toastMsg && *toastMsg) {
+            PushToast(ToastTone::Success, "Fake Credits", toastMsg);
+        }
+    };
+
+    auto parseAmount = [](const std::string& text, int& out) -> bool {
+        if (text.empty() || text.size() > 10) return false;
+        if (!std::all_of(text.begin(), text.end(), [](unsigned char ch) { return std::isdigit(ch) != 0; })) return false;
+        try {
+            const long long v = std::stoll(text);
+            if (v < 0 || v > 2000000000) return false;
+            out = static_cast<int>(v);
+            return true;
+        } catch (...) {
+            return false;
+        }
+    };
+
+    const float toggleW = ToggleSize().x;
+    const auto drawCurrencyCard = [&](const char* cardId, const char* title, const char* help,
+                                      const char* placeholder, bool& enabled, int& amount,
+                                      std::string& input) {
+        const float rowH = ListRowHeight(help, area.GetWidth() - m.xl * 2.0f - toggleW - m.x3l);
+        const float panelH = rowH + m.md * 2.f + 36.f * scale + m.md + 36.f * scale + m.lg;
+        const ImRect panel = TakeTop(area, panelH);
+        Surface(panel);
+        ImRect body = Inset(panel, 0.0f, m.md);
+
+        const ImRect toggleRow = TakeTop(body, rowH);
+        if (Toggle((std::string("##toggle_") + cardId).c_str(),
+                   ListRow(toggleRow, title, help, toggleW, false, ToggleSize().y),
+                   enabled)) {
+            save(enabled ? "Enabled for next launch." : "Disabled for next launch.");
+        }
+
+        ImRect controls = Inset(body, m.xl, 0.0f);
+        SkipTop(controls, m.sm);
+        TextFieldOptions fieldOpt;
+        fieldOpt.placeholder = placeholder;
+        TextField((std::string("##amount_") + cardId).c_str(), TakeTop(controls, 36.f * scale), input, fieldOpt);
+
+        int parsed = 0;
+        const bool valid = parseAmount(input, parsed);
+        SkipTop(controls, m.md);
+        ImRect actions = TakeTop(controls, 36.f * scale);
+
+        ButtonOptions saveBtn;
+        saveBtn.variant = ButtonVariant::Primary;
+        saveBtn.disabled = !valid;
+        if (Button((std::string("##save_") + cardId).c_str(), TakeLeft(actions, 150.f * scale), "Save amount", saveBtn)) {
+            enabled = true;
+            amount = parsed;
+            save("Amount saved for next launch.");
+        }
+        actions.Min.x += m.md;
+        ButtonOptions resetBtn;
+        resetBtn.variant = ButtonVariant::Secondary;
+        if (Button((std::string("##reset_") + cardId).c_str(), TakeLeft(actions, 120.f * scale), "Reset", resetBtn)) {
+            enabled = false;
+            amount = 0;
+            input = "0";
+            save("Reset to 0 and disabled.");
+        }
+    };
+
+    drawCurrencyCard(
+        "credits",
+        "Fake Credits",
+        "Client-side Credits balance for the Item Shop. Purchases deduct locally and spawn items into RocketSwap.",
+        "Credits amount (0 - 2000000000)",
+        settings.creditsEnabled,
+        settings.creditsAmount,
+        fakeCreditsInput_);
+
+    SkipTop(area, m.lg);
+
+    drawCurrencyCard(
+        "tourCredits",
+        "Fake Tournament Credits",
+        "Client-side Tournament Credits balance for Tournament Cups. Redeemed rewards spawn into RocketSwap.",
+        "Tournament Credits amount (0 - 2000000000)",
+        settings.tournamentCreditsEnabled,
+        settings.tournamentCreditsAmount,
+        fakeTourCreditsInput_);
+
+    SkipTop(area, m.md);
+    draw::TextIn(dl, type::Role::Caption, TakeTop(area, 24.f * scale), c.textSecondary,
+                 "Changes apply on your next launch through RocketSwap. Turning a toggle off restores real currency behavior.");
+
+    ReserveTo(area.Min.y + PageBottomPadding());
+    EndScrollArea();
+}
+
 
 }  // namespace rs::ui
