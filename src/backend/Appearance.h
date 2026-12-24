@@ -5,6 +5,7 @@
 namespace rs::backend {
 struct AppearanceSettings{
     bool headlightsEnabled=false,creditsEnabled=false,tournamentCreditsEnabled=false;
+    bool fakeCreditsDisclaimerAccepted=false;
     int creditsAmount=0,tournamentCreditsAmount=0;
     std::string headlightsColor="5599FF";
     bool flipResetEnabled=false;

@@ -27,9 +27,23 @@ internal sealed partial class ProductDeliveryRelay
     private readonly ConcurrentDictionary<int, int> inGameBalanceByCurrency = new();
     private volatile int learnedTournamentCurrencyId = 0;
 
+    // Latched once per game session so locking/editing/toggling settings.json
+    // mid-session can never cause a purchase to fall through to Psyonix.
+    private bool sessionWalletLatched = false;
+    private bool sessionCreditsEnabled = false;
+    private bool sessionTourEnabled = false;
+    private int sessionCreditsAmount = 0;
+    private int sessionTourAmount = 0;
+    private int sessionCreditsBase = 0;
+    private int sessionTourBase = 0;
+
     internal string AppearanceSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "RocketSwapRS", "Appearance", "settings.json");
+
+    internal string LocalWalletBalancePath = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "RocketSwapRS", "Appearance", "fake-wallet-balance.json");
 
     private sealed class CachedShopOffer
     {
@@ -51,35 +65,85 @@ internal sealed partial class ProductDeliveryRelay
             Encoding.ASCII.GetBytes(provided));
     }
 
-    private (bool CreditsEnabled, int CreditsAmount, bool TourEnabled, int TourAmount, JObject Raw) ReadLocalWalletSettings()
+    internal void ResetSessionWalletLatch()
+    {
+        lock (shopWalletGate)
+        {
+            sessionWalletLatched = false;
+            sessionCreditsEnabled = false;
+            sessionTourEnabled = false;
+            sessionCreditsAmount = 0;
+            sessionTourAmount = 0;
+            sessionCreditsBase = 0;
+            sessionTourBase = 0;
+        }
+        inGameBalanceByCurrency.Clear();
+    }
+
+    private void EnsureSessionWalletLatched()
+    {
+        if (sessionWalletLatched) return;
+        sessionWalletLatched = true;
+        var settings = ReadLocalWalletSettings();
+        sessionCreditsEnabled = settings.CreditsEnabled;
+        sessionTourEnabled = settings.TourEnabled;
+        sessionCreditsBase = settings.CreditsAmount;
+        sessionTourBase = settings.TourAmount;
+        sessionCreditsAmount = settings.CreditsAmount;
+        sessionTourAmount = settings.TourAmount;
+
+        // Restore remaining balance from our dedicated balance file when the user's
+        // configured starting amount in Appearance/settings.json has not changed.
+        try
+        {
+            if (!string.IsNullOrEmpty(LocalWalletBalancePath) && File.Exists(LocalWalletBalancePath))
+            {
+                var bal = JObject.Parse(File.ReadAllText(LocalWalletBalancePath));
+                if (bal.Value<int?>("creditsBase") == sessionCreditsBase && bal["creditsAmount"]?.Type == JTokenType.Integer)
+                    sessionCreditsAmount = Math.Clamp(bal.Value<int>("creditsAmount"), 0, 2000000000);
+                if (bal.Value<int?>("tournamentCreditsBase") == sessionTourBase && bal["tournamentCreditsAmount"]?.Type == JTokenType.Integer)
+                    sessionTourAmount = Math.Clamp(bal.Value<int>("tournamentCreditsAmount"), 0, 2000000000);
+            }
+        }
+        catch { }
+    }
+
+    private (bool CreditsEnabled, int CreditsAmount, bool TourEnabled, int TourAmount) ReadLocalWalletSettings()
     {
         try
         {
             if (string.IsNullOrEmpty(AppearanceSettingsPath) || !File.Exists(AppearanceSettingsPath))
-                return (false, 0, false, 0, new JObject());
+                return (false, 0, false, 0);
             var obj = JObject.Parse(File.ReadAllText(AppearanceSettingsPath));
             bool ce = obj.Value<bool?>("creditsEnabled") == true;
             int ca = Math.Clamp(obj.Value<int?>("creditsAmount") ?? 0, 0, 2000000000);
             bool te = obj.Value<bool?>("tournamentCreditsEnabled") == true;
             int ta = Math.Clamp(obj.Value<int?>("tournamentCreditsAmount") ?? 0, 0, 2000000000);
-            return (ce, ca, te, ta, obj);
+            return (ce, ca, te, ta);
         }
         catch
         {
-            return (false, 0, false, 0, new JObject());
+            return (false, 0, false, 0);
         }
     }
 
-    private void SaveLocalWalletSettings(JObject raw)
+    private void SaveLocalWalletBalance()
     {
         try
         {
-            if (string.IsNullOrEmpty(AppearanceSettingsPath)) return;
-            string dir = Path.GetDirectoryName(AppearanceSettingsPath)!;
+            if (string.IsNullOrEmpty(LocalWalletBalancePath)) return;
+            string dir = Path.GetDirectoryName(LocalWalletBalancePath)!;
             Directory.CreateDirectory(dir);
-            string tmp = AppearanceSettingsPath + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(tmp, raw.ToString(Formatting.Indented));
-            File.Move(tmp, AppearanceSettingsPath, true);
+            var doc = new JObject
+            {
+                ["creditsBase"] = sessionCreditsBase,
+                ["creditsAmount"] = sessionCreditsAmount,
+                ["tournamentCreditsBase"] = sessionTourBase,
+                ["tournamentCreditsAmount"] = sessionTourAmount
+            };
+            string tmp = LocalWalletBalancePath + ".tmp-" + Guid.NewGuid().ToString("N");
+            File.WriteAllText(tmp, doc.ToString(Formatting.Indented));
+            File.Move(tmp, LocalWalletBalancePath, true);
         }
         catch (Exception ex)
         {
@@ -87,12 +151,12 @@ internal sealed partial class ProductDeliveryRelay
         }
     }
 
-    private bool IsTournamentCurrencyId(int currencyId, int shopId = 0)
+    internal bool IsTournamentCurrencyId(int currencyId, int shopId = 0)
     {
         if (currencyId <= 0 || currencyId == CreditsCurrencyId || currencyId == EsportsCurrencyId) return false;
         if (learnedTournamentCurrencyId > 0 && currencyId == learnedTournamentCurrencyId) return true;
         if (shopId > 0 && cachedCrateShopIds.ContainsKey(shopId)) return true;
-        return true;
+        return false;
     }
 
     private bool ObserveAndMutateShopResponse(
@@ -130,8 +194,8 @@ internal sealed partial class ProductDeliveryRelay
 
         lock (shopWalletGate)
         {
-            var wallet = ReadLocalWalletSettings();
-            if (!wallet.CreditsEnabled && !wallet.TourEnabled) return false;
+            EnsureSessionWalletLatched();
+            if (!sessionCreditsEnabled && !sessionTourEnabled) return false;
 
             bool changed = false;
             bool foundCredits = false;
@@ -144,9 +208,9 @@ internal sealed partial class ProductDeliveryRelay
                 if (cid == CreditsCurrencyId)
                 {
                     foundCredits = true;
-                    if (wallet.CreditsEnabled)
+                    if (sessionCreditsEnabled)
                     {
-                        cur["Amount"] = wallet.CreditsAmount;
+                        cur["Amount"] = sessionCreditsAmount;
                         changed = true;
                     }
                 }
@@ -156,31 +220,31 @@ internal sealed partial class ProductDeliveryRelay
                     if (cid == learnedTournamentCurrencyId)
                     {
                         foundTour = true;
-                        if (wallet.TourEnabled)
+                        if (sessionTourEnabled)
                         {
-                            cur["Amount"] = wallet.TourAmount;
+                            cur["Amount"] = sessionTourAmount;
                             changed = true;
                         }
                     }
                 }
             }
 
-            if (wallet.CreditsEnabled && !foundCredits)
+            if (sessionCreditsEnabled && !foundCredits)
             {
                 currencies.Add(new JObject
                 {
                     ["CurrencyID"] = CreditsCurrencyId,
-                    ["Amount"] = wallet.CreditsAmount,
+                    ["Amount"] = sessionCreditsAmount,
                     ["UpdatedTimestamp"] = now
                 });
                 changed = true;
             }
-            if (wallet.TourEnabled && !foundTour && learnedTournamentCurrencyId > 0)
+            if (sessionTourEnabled && !foundTour && learnedTournamentCurrencyId > 0)
             {
                 currencies.Add(new JObject
                 {
                     ["CurrencyID"] = learnedTournamentCurrencyId,
-                    ["Amount"] = wallet.TourAmount,
+                    ["Amount"] = sessionTourAmount,
                     ["UpdatedTimestamp"] = now
                 });
                 changed = true;
@@ -189,7 +253,7 @@ internal sealed partial class ProductDeliveryRelay
             if (!changed) return false;
             responseBody = Encoding.UTF8.GetBytes(doc.ToString(Formatting.None));
             psySig = Sign(psyTime, responseBody);
-            log?.Invoke($"Shop: applied local wallet balance (credits={wallet.CreditsEnabled}:{wallet.CreditsAmount}, tour={wallet.TourEnabled}:{wallet.TourAmount}, tourId={learnedTournamentCurrencyId}).", false);
+            log?.Invoke($"Shop: applied local wallet balance (credits={sessionCreditsEnabled}:{sessionCreditsAmount}, tour={sessionTourEnabled}:{sessionTourAmount}, tourId={learnedTournamentCurrencyId}).", false);
             return true;
         }
     }
@@ -274,25 +338,25 @@ internal sealed partial class ProductDeliveryRelay
             var deltas = new List<(int CurrencyId, int Delta)>();
             lock (shopWalletGate)
             {
-                var wallet = ReadLocalWalletSettings();
-                if (wallet.CreditsEnabled)
+                EnsureSessionWalletLatched();
+                if (sessionCreditsEnabled)
                 {
                     int current = inGameBalanceByCurrency.GetValueOrDefault(CreditsCurrencyId, 0);
-                    int delta = wallet.CreditsAmount - current;
+                    int delta = sessionCreditsAmount - current;
                     if (delta != 0)
                     {
-                        inGameBalanceByCurrency[CreditsCurrencyId] = wallet.CreditsAmount;
+                        inGameBalanceByCurrency[CreditsCurrencyId] = sessionCreditsAmount;
                         deltas.Add((CreditsCurrencyId, delta));
                     }
                 }
-                if (wallet.TourEnabled && learnedTournamentCurrencyId > 0)
+                if (sessionTourEnabled && learnedTournamentCurrencyId > 0)
                 {
                     int tid = learnedTournamentCurrencyId;
                     int current = inGameBalanceByCurrency.GetValueOrDefault(tid, 0);
-                    int delta = wallet.TourAmount - current;
+                    int delta = sessionTourAmount - current;
                     if (delta != 0)
                     {
-                        inGameBalanceByCurrency[tid] = wallet.TourAmount;
+                        inGameBalanceByCurrency[tid] = sessionTourAmount;
                         deltas.Add((tid, delta));
                     }
                 }
@@ -421,7 +485,7 @@ internal sealed partial class ProductDeliveryRelay
         return list;
     }
 
-    private bool TryHandleLocalShopPurchase(
+    internal bool TryHandleLocalShopPurchase(
         string service,
         NameValueCollection headers,
         byte[] requestBody,
@@ -438,60 +502,76 @@ internal sealed partial class ProductDeliveryRelay
         if (string.IsNullOrWhiteSpace(service)) return false;
         string svc = service.Split(' ', 2)[0];
         if (!svc.Equals("Shops/PurchaseItemFromShop", StringComparison.OrdinalIgnoreCase)) return false;
-        if (!HasValidShopToken(headers)) return false;
-
-        JObject req;
-        try { req = JObject.Parse(Encoding.UTF8.GetString(requestBody)); }
-        catch { return false; }
-
-        int shopId = req.Value<int?>("ShopID") ?? 0;
-        int costId = req.Value<int?>("ShopItemCostID") ?? 0;
-        int count = Math.Clamp(req.Value<int?>("Count") ?? 1, 1, 100);
-
-        cachedShopOffers.TryGetValue((shopId, costId), out CachedShopOffer offer);
-        if (offer == null) cachedOffersByCostId.TryGetValue(costId, out offer);
-
-        int currencyId = 0;
-        int unitPrice = 0;
-        if (req["ExpectedPrice"] is JArray expectedPrices && expectedPrices.FirstOrDefault() is JObject ep)
-        {
-            currencyId = ep.Value<int?>("Id") ?? ep.Value<int?>("ID") ?? ep.Value<int?>("CurrencyID") ?? 0;
-            unitPrice = Math.Max(0, ep.Value<int?>("Amount") ?? 0);
-        }
-        if (currencyId == 0 && offer != null) currencyId = offer.CurrencyId;
-        if (unitPrice == 0 && offer != null) unitPrice = offer.UnitPrice;
 
         lock (shopWalletGate)
         {
-            var wallet = ReadLocalWalletSettings();
-            bool useCredits = currencyId == CreditsCurrencyId && wallet.CreditsEnabled;
-            bool useTour = !useCredits && wallet.TourEnabled && IsTournamentCurrencyId(currencyId, shopId);
-            if (!useCredits && !useTour) return false; // Leave real purchases untouched!
+            EnsureSessionWalletLatched();
+            if (!sessionCreditsEnabled && !sessionTourEnabled) return false;
 
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            psyTime = now.ToString(CultureInfo.InvariantCulture);
+            string timeText = now.ToString(CultureInfo.InvariantCulture);
+            psyTime = timeText;
 
-            long totalCost = (long)unitPrice * count;
-            int currentBalance = useCredits ? wallet.CreditsAmount : wallet.TourAmount;
-            if (totalCost > currentBalance)
+            bool CancelLocal(string errorType, string message, out byte[] outBody, out string outSig)
             {
                 var errDoc = new JObject
                 {
                     ["Error"] = new JObject
                     {
-                        ["Type"] = "ShopNotEnoughCurrency",
-                        ["Message"] = "Not enough currency"
+                        ["Type"] = errorType,
+                        ["Message"] = message
                     }
                 };
-                responseBody = Encoding.UTF8.GetBytes(errDoc.ToString(Formatting.None));
-                psySig = Sign(psyTime, responseBody);
+                outBody = Encoding.UTF8.GetBytes(errDoc.ToString(Formatting.None));
+                outSig = Sign(timeText, outBody);
+                log?.Invoke("Shop: cancelled purchase locally (" + errorType + "): " + message, true);
                 return true;
             }
 
+            if (!HasValidShopToken(headers))
+                return CancelLocal("ShopPurchaseBlocked", "Fake credits purchase cancelled locally (missing or invalid session token).", out responseBody, out psySig);
+
+            JObject req;
+            try { req = JObject.Parse(Encoding.UTF8.GetString(requestBody)); }
+            catch
+            {
+                return CancelLocal("ShopPurchaseBlocked", "Fake credits purchase cancelled locally (unreadable request).", out responseBody, out psySig);
+            }
+
+            int shopId = req.Value<int?>("ShopID") ?? 0;
+            int costId = req.Value<int?>("ShopItemCostID") ?? 0;
+            int count = Math.Clamp(req.Value<int?>("Count") ?? 1, 1, 100);
+
+            cachedShopOffers.TryGetValue((shopId, costId), out CachedShopOffer offer);
+            if (offer == null) cachedOffersByCostId.TryGetValue(costId, out offer);
+
+            int currencyId = 0;
+            int unitPrice = 0;
+            if (req["ExpectedPrice"] is JArray expectedPrices && expectedPrices.FirstOrDefault() is JObject ep)
+            {
+                currencyId = ep.Value<int?>("Id") ?? ep.Value<int?>("ID") ?? ep.Value<int?>("CurrencyID") ?? 0;
+                unitPrice = Math.Max(0, ep.Value<int?>("Amount") ?? 0);
+            }
+            if (currencyId == 0 && offer != null) currencyId = offer.CurrencyId;
+            if (unitPrice == 0 && offer != null) unitPrice = offer.UnitPrice;
+
+            if (currencyId <= 0)
+                return CancelLocal("ShopPurchaseBlocked", "Fake credits purchase cancelled locally (currency could not be identified).", out responseBody, out psySig);
+
+            bool useCredits = currencyId == CreditsCurrencyId && sessionCreditsEnabled;
+            bool useTour = !useCredits && sessionTourEnabled && IsTournamentCurrencyId(currencyId, shopId);
+            if (!useCredits && !useTour)
+                return CancelLocal("ShopPurchaseBlocked", "Purchases for this currency are blocked while Fake Credits mode is active.", out responseBody, out psySig);
+
+            long totalCost = (long)unitPrice * count;
+            int currentBalance = useCredits ? sessionCreditsAmount : sessionTourAmount;
+            if (totalCost > currentBalance)
+                return CancelLocal("ShopNotEnoughCurrency", "Not enough currency", out responseBody, out psySig);
+
             int newBalance = (int)(currentBalance - totalCost);
-            if (useCredits) wallet.Raw["creditsAmount"] = newBalance;
-            else wallet.Raw["tournamentCreditsAmount"] = newBalance;
-            SaveLocalWalletSettings(wallet.Raw);
+            if (useCredits) sessionCreditsAmount = newBalance;
+            else sessionTourAmount = newBalance;
+            SaveLocalWalletBalance();
             inGameBalanceByCurrency[currencyId] = newBalance;
 
             var purchased = BuildPurchasedProducts(offer, count, now);

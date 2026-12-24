@@ -9,6 +9,7 @@
 #include "ui/pages/ProfilePicturePanel.h"
 #include "app/HolidayEvent.h"
 #include "ui/components/HolidayEventModal.h"
+#include "ui/components/Modal.h"
 
 #include <algorithm>
 #include <array>
@@ -209,7 +210,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         Tool{"Boost Colors", "Customize your boost color or enable rainbow mode."},
         Tool{"Map Merge", "Play one arena's field inside another arena's surroundings."},
         Tool{"Aerial Trainer", "Match approaching ghost cars mid-air in Freeplay."},
-        Tool{"Fake Credits", "Toggle client-side Credits and Tournament Credits for Item Shop and Tournament Cups."},
+        Tool{"Fake Credits", "Experimental: toggle client-side Credits and Tournament Credits for Item Shop and Tournament Cups."},
     };
     // Flat display order without section headers (index 5 / Underglow removed).
     static constexpr std::array order{
@@ -2167,7 +2168,7 @@ void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
     const float toggleW = ToggleSize().x;
     const auto drawCurrencyCard = [&](const char* cardId, const char* title, const char* help,
                                       const char* placeholder, bool& enabled, int& amount,
-                                      std::string& input) {
+                                      std::string& input, int toggleAction, int saveAction) {
         const float rowH = ListRowHeight(help, area.GetWidth() - m.xl * 2.0f - toggleW - m.x3l);
         const float panelH = rowH + m.md * 2.f + 36.f * scale + m.md + 36.f * scale + m.lg;
         const ImRect panel = TakeTop(area, panelH);
@@ -2175,10 +2176,17 @@ void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
         ImRect body = Inset(panel, 0.0f, m.md);
 
         const ImRect toggleRow = TakeTop(body, rowH);
+        bool nextEnabled = enabled;
         if (Toggle((std::string("##toggle_") + cardId).c_str(),
                    ListRow(toggleRow, title, help, toggleW, false, ToggleSize().y),
-                   enabled)) {
-            save(enabled ? "Enabled for next launch." : "Disabled for next launch.");
+                   nextEnabled)) {
+            if (nextEnabled && !settings.fakeCreditsDisclaimerAccepted) {
+                pendingFakeCreditsAction_ = toggleAction;
+                OpenModal("##fakeCreditsDisclaimer");
+            } else {
+                enabled = nextEnabled;
+                save(enabled ? "Enabled for next launch." : "Disabled for next launch.");
+            }
         }
 
         ImRect controls = Inset(body, m.xl, 0.0f);
@@ -2196,9 +2204,15 @@ void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
         saveBtn.variant = ButtonVariant::Primary;
         saveBtn.disabled = !valid;
         if (Button((std::string("##save_") + cardId).c_str(), TakeLeft(actions, 150.f * scale), "Save amount", saveBtn)) {
-            enabled = true;
-            amount = parsed;
-            save("Amount saved for next launch.");
+            if (!settings.fakeCreditsDisclaimerAccepted) {
+                pendingFakeCreditsAction_ = saveAction;
+                pendingFakeCreditsAmount_ = parsed;
+                OpenModal("##fakeCreditsDisclaimer");
+            } else {
+                enabled = true;
+                amount = parsed;
+                save("Amount saved for next launch.");
+            }
         }
         actions.Min.x += m.md;
         ButtonOptions resetBtn;
@@ -2213,27 +2227,68 @@ void MiscellaneousPage::DrawFakeCredits(const ImRect& content, PageContext&) {
 
     drawCurrencyCard(
         "credits",
-        "Fake Credits",
+        "Fake Credits (Experimental)",
         "Client-side Credits balance for the Item Shop. Purchases deduct locally and spawn items into RocketSwap.",
         "Credits amount (0 - 2000000000)",
         settings.creditsEnabled,
         settings.creditsAmount,
-        fakeCreditsInput_);
+        fakeCreditsInput_,
+        1, 3);
 
     SkipTop(area, m.lg);
 
     drawCurrencyCard(
         "tourCredits",
-        "Fake Tournament Credits",
+        "Fake Tournament Credits (Experimental)",
         "Client-side Tournament Credits balance for Tournament Cups. Redeemed rewards spawn into RocketSwap.",
         "Tournament Credits amount (0 - 2000000000)",
         settings.tournamentCreditsEnabled,
         settings.tournamentCreditsAmount,
-        fakeTourCreditsInput_);
+        fakeTourCreditsInput_,
+        2, 4);
 
     SkipTop(area, m.md);
     draw::TextIn(dl, type::Role::Caption, TakeTop(area, 24.f * scale), c.textSecondary,
-                 "Changes apply on your next launch through RocketSwap. Turning a toggle off restores real currency behavior.");
+                 "Changes apply on your next launch through RocketSwap. Turning a toggle off takes effect after Rocket League closes.");
+
+    const char* disclaimerText =
+        "Fake credits are only visible to you, and purchases are meant to stay on your PC. "
+        "This feature is still being tested, and a bug could cause a real purchase. "
+        "We recommend using it on an account with no real credits. "
+        "RocketSwap isn't responsible for real credits spent and can't refund them.";
+    ModalOptions modalOpt;
+    modalOpt.title = "Experimental feature";
+    modalOpt.width = 480.f * scale;
+    const float bodyW = modalOpt.width - m.xl * 2.f;
+    const float bodyH = draw::TextWrappedHeight(type::Role::Body, bodyW, disclaimerText) + m.md;
+    const float footerH = ButtonHeight(ButtonSize::Medium);
+    if (const ModalFrame modal = BeginModal("##fakeCreditsDisclaimer", modalOpt, bodyH, footerH); modal.open) {
+        draw::TextWrapped(ImGui::GetWindowDrawList(), type::Role::Body, modal.body.Min,
+                          modal.body.GetWidth(), c.textSecondary, disclaimerText);
+        ImRect footer = modal.footer;
+        ButtonOptions acceptBtn;
+        acceptBtn.variant = ButtonVariant::Primary;
+        const float acceptW = ButtonWidth("I understand, turn it on", acceptBtn);
+        if (Button("##acceptFakeCredits", TakeRight(footer, acceptW), "I understand, turn it on", acceptBtn)) {
+            settings.fakeCreditsDisclaimerAccepted = true;
+            if (pendingFakeCreditsAction_ == 1) settings.creditsEnabled = true;
+            else if (pendingFakeCreditsAction_ == 2) settings.tournamentCreditsEnabled = true;
+            else if (pendingFakeCreditsAction_ == 3) { settings.creditsEnabled = true; settings.creditsAmount = pendingFakeCreditsAmount_; }
+            else if (pendingFakeCreditsAction_ == 4) { settings.tournamentCreditsEnabled = true; settings.tournamentCreditsAmount = pendingFakeCreditsAmount_; }
+            pendingFakeCreditsAction_ = 0;
+            save("Enabled for next launch.");
+            CloseModal();
+        }
+        footer.Max.x -= m.sm;
+        ButtonOptions cancelBtn;
+        cancelBtn.variant = ButtonVariant::Secondary;
+        const float cancelW = ButtonWidth("Cancel", cancelBtn);
+        if (Button("##cancelFakeCredits", TakeRight(footer, cancelW), "Cancel", cancelBtn)) {
+            pendingFakeCreditsAction_ = 0;
+            CloseModal();
+        }
+        EndModal(modal);
+    }
 
     ReserveTo(area.Min.y + PageBottomPadding());
     EndScrollArea();

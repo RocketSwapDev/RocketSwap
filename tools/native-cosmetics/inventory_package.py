@@ -59,7 +59,7 @@ HASHES = {
 }
 
 
-def changes(p, capability):
+def changes(p, capability, shop_enabled=False):
     paths={p.resolve_object_path(i):i for i in range(1,len(p.exports)+1)}
     names={n.name:i for i,n in enumerate(p.names)}
     def field(name):return ref(1,paths['PsyNetConnection_X.'+name])
@@ -141,26 +141,32 @@ def changes(p, capability):
     index,r=checked('HandleWebSocketConnect');result[index]=prefix(r,static_timer('Set',number(1.0),bytes_code(b'\x27')))
     index,r=checked('Dispose');result[index]=prefix(r,static_timer('Clear'),(47,))
     # Acknowledgements for our inbox never enter the official WebSocket.
-    # Only Shops/PurchaseItemFromShop routes through the local HTTP relay so
-    # read-only Shop/Wallet RPCs stay on the untouched official WebSocket.
+    # Only add the Shops/PurchaseItemFromShop redirect when Fake Credits or Fake
+    # Tournament Credits were enabled at launch so disabled sessions never touch the shop.
     index,r=checked('SendMessage');param=ref(0x2b,paths['PsyNetConnection_X.SendMessage.Message'])
     reply=context(header(param),call(-570,text('PsyResponseID')),-1164)
-    service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
     start=Script();start.unless(native(0xce,field('HttpMessenger'),bytes_code(b'\x2a')),'stock')
-    start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_shop')
-    start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
-    start.add(set_header(param,'PsyInventoryToken',capability))
-    start.add(bytes_code(b'\x04')+value(http_send(param)))
-    start.mark('check_shop')
-    start.unless(native(0xcc,native(0x80,service_hdr,integer(26)),text('Shops/PurchaseItemFromShop')),'stock')
-    start.add(value(context(header(param),call(-567,field('Headers')))))
-    start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
-    start.add(set_header(param,'PsyInventoryToken',capability))
-    start.add(bytes_code(b'\x04')+value(http_send(param)))
+    if shop_enabled:
+        service_hdr=context(header(param),call(-570,text('PsyService')),-1164)
+        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'check_shop')
+        start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
+        start.mark('check_shop')
+        start.unless(native(0xcc,native(0x80,service_hdr,integer(26)),text('Shops/PurchaseItemFromShop')),'stock')
+        start.add(value(context(header(param),call(-567,field('Headers')))))
+        start.add(value(context(header(param),call(-567,value(context(field('PsyNet'),ref(1,paths['PsyNet_X.Headers']),paths['PsyNet_X.Headers']))))))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
+    else:
+        start.unless(native(0xcc,native(0x80,reply,integer(8)),text('RSLocal_')),'stock')
+        start.add(set_header(param,'PsyService','RocketSwap/InventoryAck 1'))
+        start.add(set_header(param,'PsyInventoryToken',capability))
+        start.add(bytes_code(b'\x04')+value(http_send(param)))
     start.mark('stock');result[index]=prefix(r,start.finish(),(1,51))
     # Passively mirror real shop/crate catalogues and wallet responses to
-    # TitleProxyHost after Rocket League finishes processing them on WebSocket.
-    recv_idx=paths.get('PsyNetConnection_X.ReceiveMessage')
+    # TitleProxyHost only when Fake Credits or Fake Tournament Credits are enabled.
+    recv_idx=paths.get('PsyNetConnection_X.ReceiveMessage') if shop_enabled else None
     if recv_idx is not None:
         recv_raw=p.object_data(p.exports[recv_idx-1])
         recv_mem,recv_sz=struct.unpack_from('<II',recv_raw,40)
@@ -210,10 +216,10 @@ def changes(p, capability):
     return result
 
 
-def build(source,target,keys,capability,work,developer=False):
+def build(source,target,keys,capability,work,developer=False,shop_enabled=False):
     supported_stock_hash(source)
     provider=editor.DecryptionProvider(str(keys));plain=work/'inventory.plain';editor.unpack_package(str(source),str(plain),provider)
-    p=editor.parse_decrypted_package(plain);edits=changes(p,capability)
+    p=editor.parse_decrypted_package(plain);edits=changes(p,capability,shop_enabled=shop_enabled)
     if developer:
         import developer_native_bridge
         bridge=developer_native_bridge.changes(p)

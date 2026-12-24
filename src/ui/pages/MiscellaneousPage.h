@@ -67,6 +67,8 @@ protected:
     std::string fakeCreditsInput_;
     std::string fakeTourCreditsInput_;
     bool fakeCreditsLoaded_ = false;
+    int pendingFakeCreditsAction_ = 0;  // 1=credits toggle, 2=tour toggle, 3=credits save, 4=tour save
+    int pendingFakeCreditsAmount_ = 0;
 };
 
 class InputOverlayPage final : public MiscellaneousPage {

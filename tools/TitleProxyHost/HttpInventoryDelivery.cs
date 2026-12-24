@@ -54,7 +54,7 @@ internal sealed partial class ProductDeliveryRelay
                 }
                 httpInventory=new HttpInventorySocket();httpInventoryGame=game;httpInventoryCapability=expected;
                 inventoryPolls=inventoryAcknowledgements=0;
-                inGameBalanceByCurrency.Clear();
+                ResetSessionWalletLatch();
                 liveSession=new LiveSession(httpInventory);
                 // The official startup inventory can replace the prepared save.
                 // Restore through the same acknowledged reward path as live
