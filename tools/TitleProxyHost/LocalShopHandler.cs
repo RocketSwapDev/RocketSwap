@@ -593,45 +593,30 @@ internal sealed partial class ProductDeliveryRelay
                 }
             }
 
-            // Push live currency deduction (Currency/Added with negative Amount) so
-            // Wallet_TA updates the top-right and Item Shop balance immediately, and
-            // deliver purchased products to OnlineProductSet so the shop marks them Owned.
-            int deductedDelta = totalCost > 0 ? -(int)Math.Min(totalCost, int.MaxValue) : 0;
+            // Deliver purchased products to OnlineProductSet so the shop marks them Owned.
+            // Do NOT push Currency/Added(-totalCost) here: Rocket League's own
+            // PurchaseItemFromShop handler already deducts totalCost from Wallet_TA
+            // (and ReapplySessionWalletDeductions keeps Wallet_TA synced on GetPlayerWallet).
             var purchasedCopy = purchased.Select(p => (JObject)p.DeepClone()).ToArray();
-            _ = Task.Run(async () =>
+            if (purchasedCopy.Length > 0)
             {
-                try
+                _ = Task.Run(async () =>
                 {
-                    LiveSession session;
-                    lock (liveGate) session = liveSession;
-                    if (session != null && session.Client.State == WebSocketState.Open && !session.Disconnected.IsCancellationRequested)
+                    try
                     {
-                        if (deductedDelta != 0)
-                        {
-                            string cidMsgId = "RSLocal_" + Interlocked.Increment(ref liveServiceId).ToString(CultureInfo.InvariantCulture);
-                            session.Issued[cidMsgId] = 0;
-                            byte[] cBody = Encoding.UTF8.GetBytes(new JObject
-                            {
-                                ["CurrencyID"] = currencyId,
-                                ["Amount"] = deductedDelta
-                            }.ToString(Formatting.None));
-                            string cTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
-                            string cHeaders = "PsyService: Currency/Added\r\nPsyServiceVersion: 1\r\nPsyServiceID: " + cidMsgId +
-                                "\r\nPsyRequestID: " + cidMsgId + "\r\nPsyTime: " + cTime + "\r\nPsySig: " + Sign(cTime, cBody) + "\r\n\r\n";
-                            byte[] cFrame = Encoding.UTF8.GetBytes(cHeaders).Concat(cBody).ToArray();
-                            await SendToGameAsync(session, cFrame, WebSocketMessageType.Text, cancellation.Token).ConfigureAwait(false);
-                        }
-                        if (purchasedCopy.Length > 0)
+                        LiveSession session;
+                        lock (liveGate) session = liveSession;
+                        if (session != null && session.Client.State == WebSocketState.Open && !session.Disconnected.IsCancellationRequested)
                         {
                             await DeliverBatchAsync(purchasedCopy).ConfigureAwait(false);
                         }
                     }
-                }
-                catch (Exception ex)
-                {
-                    log?.Invoke("Shop: live balance/ownership sync error: " + ex.Message, true);
-                }
-            });
+                    catch (Exception ex)
+                    {
+                        log?.Invoke("Shop: live ownership sync error: " + ex.Message, true);
+                    }
+                });
+            }
 
             // CurrencyData in PurchaseItemFromShop is for purchased currency packs, NOT
             // remaining wallet balance; leave it empty so the game does not pop up
