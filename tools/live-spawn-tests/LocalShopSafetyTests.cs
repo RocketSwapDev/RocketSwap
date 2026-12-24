@@ -124,8 +124,23 @@ internal static class LocalShopSafetyTests
                 Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Expected cancellation when fakeCreditsDisclaimerAccepted is not true.");
             }
 
+            // 1e. ANY PsyInventoryToken header present when RocketSwap cannot verify the token (empty capability):
+            //     MUST STILL cancel locally with Error, NEVER forward to Psyonix!
+            File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true}");
+            using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
+            {
+                relay.InventoryCapability = () => ""; // simulate unreadable/missing session capability
+                relay.AppearanceSettingsPath = settingsPath;
+                relay.LocalWalletBalancePath = balancePath;
+                bool handled = relay.TryHandleLocalShopPurchase(
+                    "Shops/PurchaseItemFromShop 2", new NameValueCollection { ["PsyInventoryToken"] = "unverifiable-token" },
+                    MakePurchaseBody(13, 500), out int status, out _, out _, out byte[] resp);
+                Check(handled && status == 200, "Purchase with unverifiable PsyInventoryToken header fell through to Psyonix.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(resp))["Error"] != null, "Expected local Error cancellation for unverifiable PsyInventoryToken.");
+            }
+
             // 2. Enabled + disclaimer accepted -> stays latched even if settings.json is toggled off or damaged mid-session.
-            string initialSettings = "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true,\"headlightsColor\":\"112233\"}";
+            string initialSettings = "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true,\"fakeWalletRevision\":1,\"headlightsColor\":\"112233\"}";
             File.WriteAllText(settingsPath, initialSettings);
             using (var relay = new ProductDeliveryRelay(pendingPath, registryPath, (_, _) => { }))
             {
@@ -268,9 +283,28 @@ internal static class LocalShopSafetyTests
                     .OfType<JObject>().Select(p => p.Value<string>("InstanceID")).ToHashSet(StringComparer.OrdinalIgnoreCase);
                 Check(!visibleIds.Contains(shopItem!.Value<string>("InstanceID")!), "Fake-shop item appeared in GetPlayerProducts when fake credits are OFF.");
                 Check(visibleIds.Contains(normalSpawned.Value<string>("InstanceID")!), "Normal spawned item missing from GetPlayerProducts when fake credits are OFF.");
+
+                // 5. Refilling while game is open (bumping fakeWalletRevision) then buying in the still-open game
+                //    must NOT lose the refill on the next launch (ResetSessionWalletLatch).
+                File.WriteAllText(settingsPath, "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true,\"fakeWalletRevision\":5}");
+                File.Delete(balancePath);
+                relayOff.ResetSessionWalletLatch();
+                relayOff.InventoryCapability = () => token;
+                SeedShopOffer(relayOff, shopId: 10, costId: 20, price: 500, productId: 23);
+                // First purchase latches revision 5 and saves balance 1500 (revision 5).
+                Check(relayOff.TryHandleLocalShopPurchase("Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500, 10, 20), out _, out _, out _, out _), "Refill test initial purchase failed.");
+                // User refills to 2000 while game is still open -> fakeWalletRevision bumps to 6 and balance file is deleted.
+                File.WriteAllText(settingsPath, "{\"creditsEnabled\":true,\"creditsAmount\":2000,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true,\"fakeWalletRevision\":6}");
+                File.Delete(balancePath);
+                // User makes another purchase in the still-open game -> writes balance file with old session revision 5 (balance 1000).
+                Check(relayOff.TryHandleLocalShopPurchase("Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 500, 10, 20), out _, out _, out _, out _), "Refill test second purchase failed.");
+                // Next game launch resets latch -> sees revision 6 != balance revision 5 -> starts fresh at 2000!
+                relayOff.ResetSessionWalletLatch();
+                Check(relayOff.TryHandleLocalShopPurchase("Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 1800, 10, 20), out _, out _, out _, out byte[] nextResp), "Next launch purchase failed.");
+                Check(JObject.Parse(Encoding.UTF8.GetString(nextResp))["Error"] == null, "Refill was lost on next launch (expected 2000 available, enough for 1800).");
             }
 
-            Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, hidden when off, latched session, separate balance file).");
+            Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, hidden when off, refill revision, latched session, separate balance file).");
         }
         finally
         {

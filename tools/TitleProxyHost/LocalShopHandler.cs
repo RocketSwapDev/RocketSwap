@@ -36,6 +36,7 @@ internal sealed partial class ProductDeliveryRelay
     private int sessionTourAmount = 0;
     private int sessionCreditsBase = 0;
     private int sessionTourBase = 0;
+    private long sessionWalletRevision = 0;
 
     internal string AppearanceSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -76,6 +77,7 @@ internal sealed partial class ProductDeliveryRelay
             sessionTourAmount = 0;
             sessionCreditsBase = 0;
             sessionTourBase = 0;
+            sessionWalletRevision = 0;
         }
         inGameBalanceByCurrency.Clear();
     }
@@ -89,43 +91,49 @@ internal sealed partial class ProductDeliveryRelay
         sessionTourEnabled = settings.TourEnabled;
         sessionCreditsBase = settings.CreditsAmount;
         sessionTourBase = settings.TourAmount;
+        sessionWalletRevision = settings.Revision;
         sessionCreditsAmount = settings.CreditsAmount;
         sessionTourAmount = settings.TourAmount;
 
-        // Restore remaining balance from our dedicated balance file when the user's
-        // configured starting amount in Appearance/settings.json has not changed.
+        // Restore remaining balance from our dedicated balance file only when the user
+        // has not changed or refilled their configured credits since the balance was saved.
         try
         {
             if (!string.IsNullOrEmpty(LocalWalletBalancePath) && File.Exists(LocalWalletBalancePath))
             {
                 var bal = JObject.Parse(File.ReadAllText(LocalWalletBalancePath));
-                if (bal.Value<int?>("creditsBase") == sessionCreditsBase && bal["creditsAmount"]?.Type == JTokenType.Integer)
-                    sessionCreditsAmount = Math.Clamp(bal.Value<int>("creditsAmount"), 0, 2000000000);
-                if (bal.Value<int?>("tournamentCreditsBase") == sessionTourBase && bal["tournamentCreditsAmount"]?.Type == JTokenType.Integer)
-                    sessionTourAmount = Math.Clamp(bal.Value<int>("tournamentCreditsAmount"), 0, 2000000000);
+                long? balRev = bal.Value<long?>("revision");
+                if (balRev == sessionWalletRevision)
+                {
+                    if (bal.Value<int?>("creditsBase") == sessionCreditsBase && bal["creditsAmount"]?.Type == JTokenType.Integer)
+                        sessionCreditsAmount = Math.Clamp(bal.Value<int>("creditsAmount"), 0, 2000000000);
+                    if (bal.Value<int?>("tournamentCreditsBase") == sessionTourBase && bal["tournamentCreditsAmount"]?.Type == JTokenType.Integer)
+                        sessionTourAmount = Math.Clamp(bal.Value<int>("tournamentCreditsAmount"), 0, 2000000000);
+                }
             }
         }
         catch { }
     }
 
-    private (bool CreditsEnabled, int CreditsAmount, bool TourEnabled, int TourAmount) ReadLocalWalletSettings()
+    private (bool CreditsEnabled, int CreditsAmount, bool TourEnabled, int TourAmount, long Revision) ReadLocalWalletSettings()
     {
         try
         {
             if (string.IsNullOrEmpty(AppearanceSettingsPath) || !File.Exists(AppearanceSettingsPath))
-                return (false, 0, false, 0);
+                return (false, 0, false, 0, 0);
             var obj = JObject.Parse(File.ReadAllText(AppearanceSettingsPath));
             if (obj.Value<bool?>("fakeCreditsDisclaimerAccepted") != true)
-                return (false, 0, false, 0);
+                return (false, 0, false, 0, 0);
             bool ce = obj.Value<bool?>("creditsEnabled") == true;
             int ca = Math.Clamp(obj.Value<int?>("creditsAmount") ?? 0, 0, 2000000000);
             bool te = obj.Value<bool?>("tournamentCreditsEnabled") == true;
             int ta = Math.Clamp(obj.Value<int?>("tournamentCreditsAmount") ?? 0, 0, 2000000000);
-            return (ce, ca, te, ta);
+            long rev = obj.Value<long?>("fakeWalletRevision") ?? 0;
+            return (ce, ca, te, ta, rev);
         }
         catch
         {
-            return (false, 0, false, 0);
+            return (false, 0, false, 0, 0);
         }
     }
 
@@ -138,6 +146,7 @@ internal sealed partial class ProductDeliveryRelay
             Directory.CreateDirectory(dir);
             var doc = new JObject
             {
+                ["revision"] = sessionWalletRevision,
                 ["creditsBase"] = sessionCreditsBase,
                 ["creditsAmount"] = sessionCreditsAmount,
                 ["tournamentCreditsBase"] = sessionTourBase,
@@ -553,12 +562,13 @@ internal sealed partial class ProductDeliveryRelay
         lock (shopWalletGate)
         {
             EnsureSessionWalletLatched();
+            bool hasTokenHeader = !string.IsNullOrWhiteSpace(headers?["PsyInventoryToken"]);
             bool validToken = HasValidShopToken(headers);
 
             // The shop hook is only injected when fake credits were enabled at launch.
-            // Any purchase arriving with a valid PsyInventoryToken must NEVER be
-            // forwarded to Psyonix, even if settings.json is off, locked, or damaged.
-            if (!validToken && !sessionCreditsEnabled && !sessionTourEnabled) return false;
+            // Any purchase arriving with a PsyInventoryToken header (even if RocketSwap
+            // cannot verify the token) must NEVER be forwarded to Psyonix.
+            if (!hasTokenHeader && !validToken && !sessionCreditsEnabled && !sessionTourEnabled) return false;
 
             long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
             string timeText = now.ToString(CultureInfo.InvariantCulture);

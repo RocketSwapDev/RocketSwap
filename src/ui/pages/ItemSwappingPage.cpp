@@ -1745,6 +1745,7 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
                     auto settings=backend::LoadAppearance();
                     if(acceptDisclaimer)settings.fakeCreditsDisclaimerAccepted=true;
                     settings.creditsEnabled=enabled;settings.creditsAmount=enabled?nextAmount:0;
+                    settings.fakeWalletRevision++;
                     std::string error;if(!backend::SaveAppearance(settings,error))return std::make_pair(false,error);
                     backend::ResetFakeWalletBalance();
                     return std::make_pair(true,std::string(live?"Saved for the next launch through RocketSwap.":"Credits saved for the next launch through RocketSwap."));
@@ -1786,6 +1787,7 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
                     auto settings=backend::LoadAppearance();
                     if(acceptDisclaimer)settings.fakeCreditsDisclaimerAccepted=true;
                     settings.tournamentCreditsEnabled=enabled;settings.tournamentCreditsAmount=enabled?nextAmount:0;
+                    settings.fakeWalletRevision++;
                     std::string error;if(!backend::SaveAppearance(settings,error))return std::make_pair(false,error);
                     backend::ResetFakeWalletBalance();
                     return std::make_pair(true,std::string(live?"Saved for the next launch through RocketSwap.":"Tournament credits saved for the next launch through RocketSwap."));
@@ -1802,6 +1804,7 @@ void ItemSwappingPage::Draw(const ImRect& content, PageContext& context) {
 
             const char* disclaimerText =
                 "Fake credits are only visible to you, and purchases are meant to stay on your PC. "
+                "Real purchases (credits, Rocket Pass, blueprints) are blocked while this is on. "
                 "This feature is still being tested, and a bug could cause a real purchase. "
                 "We recommend using it on an account with no real credits. "
                 "RocketSwap isn't responsible for real credits spent and can't refund them.";
