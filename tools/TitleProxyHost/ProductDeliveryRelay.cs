@@ -124,6 +124,18 @@ namespace Rocket_Swap
             if(service.StartsWith("RocketSwap/",StringComparison.OrdinalIgnoreCase)) {
                 await HandleInventoryHttpAsync(context,service,requestBody,token).ConfigureAwait(false);return;
             }
+            if (TryHandleLocalContainerUnlock(service, context.Request.Headers, requestBody, out int localStatus, out string localPsyTime, out string localPsySig, out byte[] localBody))
+            {
+                context.Response.StatusCode = localStatus;
+                context.Response.ContentType = "application/json";
+                context.Response.Headers["Cache-Control"] = "no-store";
+                if (localPsyTime.Length > 0) context.Response.Headers["PsyTime"] = localPsyTime;
+                if (localPsySig.Length > 0) context.Response.Headers["PsySig"] = localPsySig;
+                context.Response.ContentLength64 = localBody.Length;
+                if (localBody.Length > 0) await context.Response.OutputStream.WriteAsync(localBody, token).ConfigureAwait(false);
+                context.Response.Close();
+                return;
+            }
             // HTTP v2 can omit PsyRequestID. Keep local correlation without
             // adding a new request ID to the game's upstream protocol.
             string requestId = context.Request.Headers["PsyRequestID"] ?? "";
@@ -248,7 +260,8 @@ namespace Rocket_Swap
                 if (string.IsNullOrWhiteSpace(name) || name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("Content-Length", StringComparison.OrdinalIgnoreCase) ||
                     name.Equals("Connection", StringComparison.OrdinalIgnoreCase) ||
-                    name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase)) continue;
+                    name.Equals("Transfer-Encoding", StringComparison.OrdinalIgnoreCase) ||
+                    name.Equals("PsyInventoryToken", StringComparison.OrdinalIgnoreCase)) continue;
                 string value = headers[name] ?? "";
                 if (!request.Headers.TryAddWithoutValidation(name, value))
                     request.Content?.Headers.TryAddWithoutValidation(name, value);
