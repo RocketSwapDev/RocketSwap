@@ -161,7 +161,7 @@ namespace Rocket_Swap
 
             if (service.Contains("Auth/AuthPlayer", StringComparison.OrdinalIgnoreCase))
             {
-                ResetSessionWalletLatch();
+                ResetSessionWalletLatchIfNewGame();
                 byte[] rewritten = RewriteWebSocketUrl(responseBody);
                 if (!ReferenceEquals(rewritten, responseBody)) { responseBody = rewritten; psySig = Sign(psyTime, responseBody); }
             }

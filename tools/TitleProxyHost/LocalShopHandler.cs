@@ -37,6 +37,19 @@ internal sealed partial class ProductDeliveryRelay
     private int sessionCreditsBase = 0;
     private int sessionTourBase = 0;
     private long sessionWalletRevision = 0;
+    private int latchedGamePid = 0;
+
+    internal Func<int> CurrentGamePid = () =>
+    {
+        try
+        {
+            var procs = System.Diagnostics.Process.GetProcessesByName("RocketLeague");
+            int pid = procs.Length > 0 ? procs[0].Id : 0;
+            foreach (var p in procs) p.Dispose();
+            return pid;
+        }
+        catch { return 0; }
+    };
 
     internal string AppearanceSettingsPath = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
@@ -78,14 +91,27 @@ internal sealed partial class ProductDeliveryRelay
             sessionCreditsBase = 0;
             sessionTourBase = 0;
             sessionWalletRevision = 0;
+            latchedGamePid = 0;
         }
         inGameBalanceByCurrency.Clear();
+    }
+
+    internal void ResetSessionWalletLatchIfNewGame()
+    {
+        int currentPid = CurrentGamePid();
+        lock (shopWalletGate)
+        {
+            if (sessionWalletLatched && latchedGamePid > 0 && currentPid == latchedGamePid)
+                return;
+        }
+        ResetSessionWalletLatch();
     }
 
     private void EnsureSessionWalletLatched()
     {
         if (sessionWalletLatched) return;
         sessionWalletLatched = true;
+        latchedGamePid = CurrentGamePid();
         var settings = ReadLocalWalletSettings();
         sessionCreditsEnabled = settings.CreditsEnabled;
         sessionTourEnabled = settings.TourEnabled;

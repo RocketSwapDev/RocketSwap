@@ -302,6 +302,20 @@ internal static class LocalShopSafetyTests
                 relayOff.ResetSessionWalletLatch();
                 Check(relayOff.TryHandleLocalShopPurchase("Shops/PurchaseItemFromShop 2", ValidHeaders(), MakePurchaseBody(13, 1800, 10, 20), out _, out _, out _, out byte[] nextResp), "Next launch purchase failed.");
                 Check(JObject.Parse(Encoding.UTF8.GetString(nextResp))["Error"] == null, "Refill was lost on next launch (expected 2000 available, enough for 1800).");
+
+                // 6. Re-authenticating within the SAME Rocket League process after turning fake credits OFF
+                //    must keep ShouldBlockClientWebSocketPurchase active until the game closes (new PID).
+                int fakeGamePid = 4242;
+                relayOff.CurrentGamePid = () => fakeGamePid;
+                relayOff.ResetSessionWalletLatch();
+                byte[] wsPurchase = Encoding.ASCII.GetBytes("PsyService: Shops/PurchaseItemFromShop 2\r\n\r\n{}");
+                Check(relayOff.ShouldBlockClientWebSocketPurchase(wsPurchase), "Expected WebSocket backup block to latch for PID 4242.");
+                File.WriteAllText(settingsPath, "{\"creditsEnabled\":false,\"creditsAmount\":0,\"tournamentCreditsEnabled\":false,\"tournamentCreditsAmount\":0,\"fakeCreditsDisclaimerAccepted\":true}");
+                relayOff.ResetSessionWalletLatchIfNewGame(); // same PID re-auth
+                Check(relayOff.ShouldBlockClientWebSocketPurchase(wsPurchase), "Re-auth in same game process disabled WebSocket backup purchase block.");
+                fakeGamePid = 9999; // game closed and restarted with new PID
+                relayOff.ResetSessionWalletLatchIfNewGame();
+                Check(!relayOff.ShouldBlockClientWebSocketPurchase(wsPurchase), "New game process did not pick up disabled fake credits setting.");
             }
 
             Console.WriteLine("PASS: LocalShopSafetyTests (fail-closed token gate, disclaimer gate, unknown item cancel, hidden when off, refill revision, latched session, separate balance file).");
