@@ -1,6 +1,8 @@
 # Unreleased
 
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
+- Fixed recovery stopping every launch (RS-R02) after the launcher had already put an official game file back.
+- An unsupported lobby menu file no longer stops the launch; Underglow, Wheel Camber and the added lobby backgrounds are skipped with a notice instead.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Press Ctrl+K or click Search features in the title bar to jump to a page, plugin or settings tab.
 
