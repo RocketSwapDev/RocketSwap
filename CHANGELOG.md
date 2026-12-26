@@ -1,5 +1,6 @@
 # Unreleased
 
+- Fixed RocketSwap closing before its window opened when its folder name has non-English letters, such as an accented, Cyrillic or Japanese user name.
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Press Ctrl+K or click Search features in the title bar to jump to a page, plugin or settings tab.
