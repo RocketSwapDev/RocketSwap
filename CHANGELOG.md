@@ -1,4 +1,5 @@
 # Unreleased
+- Fixed custom textures failing every time with "Private No Decal files already exist" when an earlier texture had left a file in the game folder, and switching between Epic and Steam no longer loses the backup of a changed car.
 
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
