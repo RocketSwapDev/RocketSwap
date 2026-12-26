@@ -3,6 +3,7 @@
 - Added graphics presets, individual controls, backup and restore, and a timed FPS comparison under Settings → Performance.
 - RocketSwap Setup now lets you choose an install folder and remembers it for future installations.
 - Press Ctrl+K or click Search features in the title bar to jump to a page, plugin or settings tab.
+- When Windows blocks new files in the Rocket League save folder, RocketSwap now says so and names the setting to change (RS-S09) instead of reporting a missing file.
 
 # RocketSwap v2.8.4
 
