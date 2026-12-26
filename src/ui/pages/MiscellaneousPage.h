@@ -36,6 +36,7 @@ protected:
     void DrawMatchMap(const ImRect& content, PageContext& context);
     void DrawMapMerge(const ImRect& content, PageContext& context);
     void DrawInputOverlay(const ImRect& content, PageContext& context);
+    void DrawFakeCredits(const ImRect& content, PageContext& context);
     CarColorsPage carColors_;
     PingDiagnosticsPage pingDiagnostics_;
     CustomSoundsPage customSounds_;
@@ -63,6 +64,11 @@ protected:
     std::vector<std::pair<std::string, std::string>> savedInvites_;
     bool savedInvitesLoaded_ = false;
     int overlayMode_ = 0;  // 0 Xbox, 1 PS4, 2 PS5, 3 Keyboard+Mouse
+    std::string fakeCreditsInput_;
+    std::string fakeTourCreditsInput_;
+    bool fakeCreditsLoaded_ = false;
+    int pendingFakeCreditsAction_ = 0;  // 1=credits toggle, 2=tour toggle, 3=credits save, 4=tour save
+    int pendingFakeCreditsAmount_ = 0;
 };
 
 class InputOverlayPage final : public MiscellaneousPage {
