@@ -127,7 +127,7 @@ def run(inputs,runtime=None,baseline=None):
             (cooked/'ProjectX.upk').write_bytes(corrupt)
             value=invoke(state_root/'UnknownInventory','--inventory','--game',game,'--config',config,
                 '--keys',ROOT/'assets/tools/custom-textures/keys.txt',success=False)
-            assert 'Update RocketSwap' in value['message']
+            assert 'Verify Rocket League files' in value['message']
             bad_hash = avatar.digest(cooked/'ProjectX.upk')
             assert value['technicalReason'] == 'stage=inventory_stock_check package=ProjectX.upk observed_sha256=' + bad_hash
             assert (cooked/'ProjectX.upk').read_bytes()==corrupt

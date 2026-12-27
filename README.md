@@ -180,6 +180,8 @@ To compare performance, enter Free Play, switch to RocketSwap, select **Start ba
 
 RocketSwap keeps itself up to date. Every update is checked against the RocketSwap signing key before it's installed.
 
+If item spawning stops because RocketSwap doesn't recognize a game file, close Rocket League and verify its files in Epic Games Launcher or Steam. Launch again through RocketSwap. If the same error appears on the latest RocketSwap release, send an error report so maintainers can check the game build.
+
 <p align="center"><img src=".github/readme/divider.svg" width="100%" alt=""></p>
 
 ## Building from source

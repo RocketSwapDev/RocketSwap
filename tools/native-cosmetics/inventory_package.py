@@ -25,8 +25,11 @@ class InventoryPackageError(ValueError):
 def supported_stock_hash(source):
     current = avatar.digest(source)
     if current not in SUPPORTED_STOCK:
-        raise InventoryPackageError('Update RocketSwap for this game build before spawning items.',
-                                    'inventory_stock_check', current)
+        raise InventoryPackageError(
+            'Item spawning stopped because RocketSwap did not recognize a game file. '
+            'Verify Rocket League files in your launcher, then retry. '
+            'If this persists, check for RocketSwap updates and send an error report.',
+            'inventory_stock_check', current)
     return current
 
 

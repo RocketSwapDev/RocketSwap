@@ -84,7 +84,10 @@ class SteamOnly(unittest.TestCase):
         self.assertNotIn(EPIC_ERROR, value['message'] + stderr)
         # Reaching the stock check proves the selected Steam package was read.
         self.assertEqual(code, 1)
-        self.assertEqual(value['message'], 'Update RocketSwap for this game build before spawning items.')
+        self.assertIn('Verify Rocket League files', value['message'])
+        self.assertIn('check for RocketSwap updates', value['message'])
+        self.assertIn('send an error report', value['message'])
+        self.assertNotIn(self.digest, value['message'])
         self.assertEqual(value['technicalReason'],
                          'stage=inventory_stock_check package=ProjectX.upk observed_sha256=' + self.digest)
         self.assertEqual(hashlib.sha256(self.package.read_bytes()).hexdigest(), self.digest)
