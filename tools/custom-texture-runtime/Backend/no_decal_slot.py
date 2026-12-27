@@ -899,6 +899,11 @@ def _package_uses(u,package,provider,name):
     """Whether a package's name table contains this lower-case name."""
     with package.open('rb') as stream:
         size=u.parse_file_summary(stream).total_header_size
+        if size < 0:
+            raise ValueError(
+                f"Invalid package header size ({size}) in {package.name}. "
+                "Verify game files in Epic or Steam and retry. [RS-P05]"
+            )
         stream.seek(0);header=stream.read(size)
     if name in header.lower():return True
     try:_,_,encrypted,key=u.find_valid_key(package,provider)

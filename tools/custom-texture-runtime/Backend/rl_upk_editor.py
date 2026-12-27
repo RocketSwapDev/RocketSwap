@@ -61,6 +61,11 @@ class BinaryReader:
         return self.fh.seek(offset, whence)
 
     def read_exact(self, size: int) -> bytes:
+        if size < 0:
+            raise ValueError(
+                f"Invalid package read length ({size}); the game package may be damaged. "
+                "Verify game files in Epic or Steam and retry. [RS-P05]"
+            )
         data = self.fh.read(size)
         if len(data) != size:
             raise EOFError(f"Expected {size} bytes, got {len(data)}")
@@ -704,13 +709,11 @@ def find_valid_key(encrypted_path: Path, provider: DecryptionProvider) -> Tuple[
         summary = parse_file_summary(src)
         meta = parse_file_compression_metadata(src)
         encrypted_size = summary.total_header_size - meta.garbage_size - summary.name_offset
-        if encrypted_size < 0:
+        if summary.name_offset < 0 or encrypted_size < 0:
             raise ValueError(
-                f"Computed encrypted region size is negative ({encrypted_size}). "
-                f"summary.total_header_size={summary.total_header_size}, "
-                f"meta.garbage_size={meta.garbage_size}, "
-                f"summary.name_offset={summary.name_offset}. "
-                f"This usually indicates a corrupted or already-edited package header."
+                f"Invalid package encrypted header bounds (name_offset={summary.name_offset}, "
+                f"total_header_size={summary.total_header_size}, garbage_size={meta.garbage_size}). "
+                "Verify game files in Epic or Steam and retry. [RS-P05]"
             )
         encrypted_size = (encrypted_size + 15) & ~15
         src.seek(summary.name_offset)
@@ -2206,6 +2209,12 @@ def verify_decryptor(summary: FileSummary, meta: FileCompressionMetaData, key: b
 
 def decrypt_data(stream: BinaryIO, summary: FileSummary, meta: FileCompressionMetaData, provider: DecryptionProvider) -> bytes:
     encrypted_size = summary.total_header_size - meta.garbage_size - summary.name_offset
+    if summary.name_offset < 0 or encrypted_size < 0:
+        raise ValueError(
+            f"Invalid package encrypted header bounds (name_offset={summary.name_offset}, "
+            f"total_header_size={summary.total_header_size}, garbage_size={meta.garbage_size}). "
+            "Verify game files in Epic or Steam and retry. [RS-P05]"
+        )
     encrypted_size = (encrypted_size + 15) & ~15
     stream.seek(summary.name_offset)
     encrypted_data = stream.read(encrypted_size)
@@ -2344,6 +2353,11 @@ def unpack_package(input_path: str, output_path: str, provider: DecryptionProvid
         if (summary.compression_flags & COMPRESS_ZLIB) == 0:
             raise ValueError("Package compression type is unsupported")
         meta = parse_file_compression_metadata(src)
+        if summary.name_offset < 0:
+            raise ValueError(
+                f"Invalid package header offset ({summary.name_offset}); the game package may be damaged. "
+                "Verify game files in Epic or Steam and retry. [RS-P05]"
+            )
         src.seek(0)
         header_bytes = src.read(summary.name_offset)
         decrypted_data = decrypt_data(src, summary, meta, provider)
