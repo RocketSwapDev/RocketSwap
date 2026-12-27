@@ -432,4 +432,53 @@ class NoSaveYet(unittest.TestCase):
                     recovery.prepare_session(root / 'missing.save')
 
 
+class FreshSaveMissingNotificationArray(unittest.TestCase):
+    """Fresh accounts omit empty OnlineProductInstanceIDs128 in TAGame.ProductsSave_TA."""
+    def test_prepare_and_restore_succeed_when_notification_array_is_omitted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory); data = root / 'RocketSwapRS'; data.mkdir()
+            save = root / 'fresh.save'
+            raw = bytearray(s.simple_blob({'OnlineProducts': [], 'Credits': 0}))
+            objects = [
+                ('TAGame.ProductsSave_TA', {}),
+                ('TAGame.Loadout_TA', {'Products': [23], 'OnlineProducts128': [instance(0)]}),
+            ]
+            table = []
+            for index, (kind, properties) in enumerate(objects):
+                table.append((kind, len(raw) + 4, index)); raw += s.simple_blob(properties)
+            payload = struct.pack('<IIiiii', 0xF005BA11, 0x7FFFFFFF, 1, 1, 1, len(raw) + 4) + raw + struct.pack('<i', len(table)) + b''.join(
+                s.write_ue3(kind) + struct.pack('<II', position, index) for kind, position, index in table)
+            encrypted = s.aes_encrypt(bytes(payload))
+            save.write_bytes(struct.pack('<II', len(encrypted), s.crc32(encrypted)) + encrypted)
+
+            item_id = 0x11112222333344445555666677778888
+            registry_path = data / 'spawned-local-products.json'
+            registry_path.write_text(json.dumps([s.local_product_document(4284, 12, item_id, 1234)]))
+
+            with patch.dict(os.environ, {'LOCALAPPDATA': directory}), \
+                 patch.object(recovery, 'game_running', return_value=False):
+                prepared = recovery.prepare_session(save)
+                self.assertIs(prepared['success'], True)
+                parsed = s.parse_savedata(save)
+                products_save = next(o for o in parsed['objects'] if o.get('__type') == 'TAGame.ProductsSave_TA')
+                known = {s.numeric_instance_id(v) for v in products_save.get('OnlineProductInstanceIDs128', [])}
+                self.assertIn(item_id, known)
+
+                restored = recovery.restore_session(save)
+                self.assertIs(restored['success'], True)
+                parsed_after = s.parse_savedata(save)
+                self.assertEqual(parsed_after['properties'].get('OnlineProducts', []), [])
+
+    def test_set_instance_array_handles_missing_property_for_empty_and_non_empty_lists(self):
+        raw = bytearray(s.simple_blob({'OnlineProducts': []}))
+        table = [('TAGame.ProductsSave_TA', len(raw) + 4, 0)]
+        raw += s.simple_blob({})
+        table_after_empty = s.set_instance_array(raw, table, 0, 'OnlineProductInstanceIDs128', [])
+        self.assertEqual(table_after_empty, table)
+        ident = 0xabcdef0123456789abcdef0123456789
+        s.set_instance_array(raw, table, 0, 'OnlineProductInstanceIDs128', [ident])
+        parsed_props, _ = s.parse_property_stream(raw, table[0][1])
+        self.assertEqual([s.numeric_instance_id(v) for v in parsed_props['OnlineProductInstanceIDs128']], [ident])
+
+
 if __name__ == '__main__': unittest.main()

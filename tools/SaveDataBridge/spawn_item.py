@@ -326,11 +326,26 @@ def append_instance_array_many(sd: bytearray, table, products_save_index: int,
 
 
 def set_instance_array(sd: bytearray, table, object_index: int, property_name: str, idents: list[int]):
-    """Replace one notification array without touching inventory membership."""
+    """Replace one notification array without touching inventory membership.
+
+    Fresh Rocket League saves omit empty default arrays (such as
+    OnlineProductInstanceIDs128) until the account has synced an online item.
+    Create the ArrayProperty before the object's None terminator when needed.
+    """
     cursor = next(position for _, position, index in table if index == object_index)
     while True:
         name, after_name = read_ue3(sd, cursor)
-        if name == 'None': raise ValueError('Missing notification array: ' + property_name)
+        if name == 'None':
+            if not idents:
+                return table
+            payload = struct.pack('<i', len(idents)) + b''.join(notification_blob(ident) for ident in idents)
+            encoded_property = (
+                write_ue3(property_name) + write_ue3('ArrayProperty') +
+                struct.pack('<ii', len(payload), 0) + payload
+            )
+            sd[cursor:cursor] = encoded_property
+            return [(kind, pos + (len(encoded_property) if pos > cursor else 0), index)
+                    for kind, pos, index in table]
         tag, after_tag = read_ue3(sd, after_name)
         length = struct.unpack_from('<i', sd, after_tag)[0]
         value = after_tag + 8
@@ -352,7 +367,7 @@ def append_new_item_notification(sd: bytearray, table, parsed: dict, ident: int)
     if products_save_index is None:
         raise ValueError("The save has no product notification state.")
     table = append_instance_array(
-        sd, table, products_save_index, "OnlineProductInstanceIDs128", ident, False)
+        sd, table, products_save_index, "OnlineProductInstanceIDs128", ident, True)
     return append_instance_array(
         sd, table, products_save_index, "NewProductIDs128", ident, True)
 
@@ -575,7 +590,7 @@ def build_many(path: Path, variants: list[tuple[int, int]], output: Path) -> tup
     # Mark the new instances as known while leaving NewProductIDs128 untouched.
     shifted = append_instance_array_many(
         sd, shifted, products_save_index, "OnlineProductInstanceIDs128",
-        [ident for _, _, ident, _ in created], False)
+        [ident for _, _, ident, _ in created], True)
 
     for (product_id, paint_id, ident, timestamp), (product_index, paint_index) in zip(created, object_indexes):
         product_pos = len(sd) + 4
