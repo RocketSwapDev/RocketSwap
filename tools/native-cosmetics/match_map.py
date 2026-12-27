@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 
 import native_avatar as avatar
 import rl_upk_editor as editor
@@ -218,6 +219,8 @@ def _read_source_replicated_netindices(
     with source_path.open('rb') as handle:
         for ci, items in needed_chunks.items():
             ch = chunks[ci]
+            if ch.compressed_offset < 0 or ch.compressed_size < 0:
+                raise ValueError(f'Invalid compressed chunk bounds in {source_path.name}')
             handle.seek(ch.compressed_offset)
             raw_compressed = handle.read(ch.compressed_size)
             decompressed = editor.decompress_chunk_payload(raw_compressed, ch.uncompressed_size)
@@ -227,18 +230,31 @@ def _read_source_replicated_netindices(
     return net_indices
 
 
+def _donor_package_error(donor_name: str, exc: Exception) -> ValueError:
+    err = ValueError(
+        f'Match Map could not read the selected arena package ({donor_name}) because it appears '
+        'damaged or modified. Verify game files in Epic or Steam, then retry. [RS-P05]'
+    )
+    detail = ' '.join(str(exc).split())[:160]
+    err.technical_reason = f'stage=prepare session=match_map package={donor_name} reason={type(exc).__name__} detail={detail}'
+    return err
+
+
 def _analyze_donor(donor_path: Path, donor_sha: str, keys_path: Path, provider, state: Path, work: Path):
     """Extract donor header, chunks, replicated actors, verified NetIndex map (including UComponents),
     and AkCue RequiredBank offsets. Caches per donor SHA-256 so relaunches skip donor decompression."""
-    summary, meta, enc_hdr, key, plain_hdr, prefix, hdr_pkg = _parse_header_only(donor_path, provider)
-    donor_bytes = donor_path.read_bytes()
-    chunks, entry_size = editor.parse_rl_compressed_chunks(
-        plain_hdr,
-        meta.compressed_chunks_offset,
-        package_size=len(donor_bytes),
-        expected_uncompressed_offset=summary.depends_offset,
-        return_entry_size=True,
-    )
+    try:
+        summary, meta, enc_hdr, key, plain_hdr, prefix, hdr_pkg = _parse_header_only(donor_path, provider)
+        donor_bytes = donor_path.read_bytes()
+        chunks, entry_size = editor.parse_rl_compressed_chunks(
+            plain_hdr,
+            meta.compressed_chunks_offset,
+            package_size=len(donor_bytes),
+            expected_uncompressed_offset=summary.depends_offset,
+            return_entry_size=True,
+        )
+    except (ValueError, EOFError, zlib.error) as exc:
+        raise _donor_package_error(donor_path.name, exc) from exc
     donor_actors = _arena_boost_actors(hdr_pkg)
     if len(donor_actors) != 34:
         raise ValueError(f'The selected arena does not use the standard 34-pad Soccar layout: {donor_path.name}')
@@ -282,7 +298,10 @@ def _analyze_donor(donor_path: Path, donor_sha: str, keys_path: Path, provider, 
 
     if not loaded_cache:
         keys_dir = keys_path.parent if keys_path.is_file() else keys_path
-        _, full_pkg, _, _, enc_flag = editor.resolve_input_package(donor_path, work / 'donor', keys_dir)
+        try:
+            _, full_pkg, _, _, enc_flag = editor.resolve_input_package(donor_path, work / 'donor', keys_dir)
+        except (ValueError, EOFError, zlib.error) as exc:
+            raise _donor_package_error(donor_path.name, exc) from exc
         if not enc_flag:
             raise ValueError(f'The selected arena is not a supported encrypted package: {donor_path.name}')
 
@@ -1003,8 +1022,11 @@ def prepare(args) -> str:
             source_guid = read_guid(target)
             source_net_count = ss.generations[-1][2] if ss.generations else 0
             source_rep = _arena_replicated_actors(spkg)
-            source_rep_netindices = _read_source_replicated_netindices(
-                target, ss, smeta, splain, spkg, source_rep)
+            try:
+                source_rep_netindices = _read_source_replicated_netindices(
+                    target, ss, smeta, splain, spkg, source_rep)
+            except (ValueError, EOFError, zlib.error):
+                return ('skipped', target.name, {'origSha': orig_sha, 'skipped': True})
             source_forced_pkgs = _arena_forced_packages(spkg)
 
             backup = state / 'backups' / (orig_sha + '.upk')

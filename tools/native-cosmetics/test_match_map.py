@@ -182,6 +182,84 @@ class MatchMapTests(unittest.TestCase):
                 for name in fixtures:
                     self.assertEqual(avatar.digest(cooked / name), originals[name])
 
+    def test_corrupt_candidate_chunk_is_skipped_without_failing_launch(self):
+        """Regression for issue #167: a candidate arena with a corrupt chunk must be skipped, not abort launch."""
+        with tempfile.TemporaryDirectory(prefix='rs-matchmap-corrupt-') as tmpdir:
+            root = Path(tmpdir)
+            game = root / 'game'
+            cooked = game / 'TAGame' / 'CookedPCConsole'
+            cooked.mkdir(parents=True)
+            state = root / 'state'
+            config = root / 'match-map.json'
+            keys = root / 'keys.txt'
+            keys.write_text('', encoding='utf-8')
+
+            (cooked / 'Woods_Night_P.upk').write_bytes(b'donor-bytes')
+            good_target = cooked / 'EuroStadium_P.upk'
+            good_target.write_bytes(b'good-candidate')
+            corrupt_target = cooked / 'Stadium_P.upk'
+            corrupt_target.write_bytes(b'corrupt-candidate')
+            config.write_text(json.dumps({'version': 1, 'enabled': True, 'donor': 'Woods_Night_P.upk'}), encoding='utf-8')
+            args = types.SimpleNamespace(game=game, state=state, config=config, keys=keys, parent=os.getpid())
+
+            fake_actors = {f'actor_{i}': (i, f'Actor_{i}') for i in range(34)}
+            fake_summary = types.SimpleNamespace(generations=[(0, 0, 1000)])
+            fake_donor_info = {'actors': fake_actors}
+
+            def fake_netindices(target, *_a, **_kw):
+                if target.name == 'Stadium_P.upk':
+                    raise ValueError('Compressed chunk has 1184 non-zero trailing byte(s)')
+                return {}
+
+            def fake_write_alias(_dinfo, target, *_a, **_kw):
+                stage = target.with_name(target.name + '.rs-stage')
+                stage.write_bytes(b'aliased-good')
+                return stage, avatar.digest(stage)
+
+            class FakeProc:
+                pid = 99999
+                def poll(self): return None
+                def terminate(self): pass
+
+            def fake_popen(cmd, **kwargs):
+                ready_idx = cmd.index('--ready') + 1
+                Path(cmd[ready_idx]).write_bytes(b'ready')
+                return FakeProc()
+
+            with patch.object(avatar, 'closed', return_value=None), \
+                 patch.object(editor, 'DecryptionProvider', return_value=object()), \
+                 patch.object(match_map, '_analyze_donor', return_value=fake_donor_info), \
+                 patch.object(match_map, '_parse_header_only', return_value=(fake_summary, None, None, b'k', b'p', b'x', object())), \
+                 patch.object(match_map, '_arena_boost_actors', return_value=fake_actors), \
+                 patch.object(match_map, '_arena_audio_banks', return_value={}), \
+                 patch.object(match_map, 'read_guid', return_value=b'\x00' * 16), \
+                 patch.object(match_map, '_arena_replicated_actors', return_value={}), \
+                 patch.object(match_map, '_arena_forced_packages', return_value={}), \
+                 patch.object(match_map, '_read_source_replicated_netindices', side_effect=fake_netindices), \
+                 patch.object(match_map, '_write_fast_source_key_alias', side_effect=fake_write_alias), \
+                 patch.object(match_map.subprocess, 'Popen', side_effect=fake_popen):
+                msg = match_map.prepare(args)
+            self.assertEqual(corrupt_target.read_bytes(), b'corrupt-candidate')
+            self.assertEqual(good_target.read_bytes(), b'aliased-good')
+            self.assertIn('1 arenas -> Woods_Night_P.upk', msg)
+
+    def test_corrupt_donor_chunk_raises_clear_rs_p05(self):
+        """Regression for issue #167: a corrupt donor arena reports a clear RS-P05 error with technicalReason."""
+        with tempfile.TemporaryDirectory(prefix='rs-matchmap-donor-') as tmpdir:
+            root = Path(tmpdir)
+            donor = root / 'Woods_Night_P.upk'
+            donor.write_bytes(b'corrupt-donor')
+            keys = root / 'keys.txt'
+            keys.write_text('', encoding='utf-8')
+            with patch.object(match_map, '_parse_header_only',
+                              side_effect=ValueError('Compressed chunk has 1184 non-zero trailing byte(s)')):
+                with self.assertRaises(ValueError) as ctx:
+                    match_map._analyze_donor(donor, 'a' * 64, keys, object(), root / 'state', root / 'work')
+            self.assertIn('[RS-P05]', str(ctx.exception))
+            self.assertIn('Woods_Night_P.upk', str(ctx.exception))
+            self.assertIn('Verify game files', str(ctx.exception))
+            self.assertIn('Compressed chunk has 1184 non-zero trailing byte(s)', getattr(ctx.exception, 'technical_reason', ''))
+
 
 if __name__ == '__main__':
     unittest.main()
