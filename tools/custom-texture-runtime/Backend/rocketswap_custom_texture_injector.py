@@ -500,16 +500,24 @@ def image_dimensions(image_path: Path) -> Tuple[int, int]:
         return image.size
 
 
+def texture_source_digest(image_path: Path) -> str:
+    # Hash once per source job, since all mip levels use the same image.
+    with image_path.open("rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
 def encode_texture_mip(image_path: Path,
                        width: int,
                        height: int,
                        fmt: str,
                        work_dir: Path,
-                       texconv_path: Path) -> bytes:
+                       texconv_path: Path,
+                       source_digest: Optional[str] = None) -> bytes:
     try:
-        stat = image_path.stat()
+        if source_digest is None:
+            source_digest = texture_source_digest(image_path)
         cache_key = hashlib.sha256(
-            f"v3|{image_path.resolve()}|{stat.st_size}|{stat.st_mtime_ns}|{width}|{height}|{fmt}".encode("utf-8")
+            f"v4|{source_digest}|{width}|{height}|{fmt}".encode("utf-8")
         ).hexdigest()
         cache_dir = work_dir / "encoded_texture_cache"
         cache_path = cache_dir / f"{cache_key}.bin"
@@ -1741,6 +1749,7 @@ def patch_one_upk(upk_path: Path,
                 if prop and prop.size == 4:
                     upk_patches.append((info.export.serial_offset + prop.value_offset, struct.pack("<i", source_height)))
 
+        source_digest = None if has_solid_color else texture_source_digest(image_path)
         for mip_index, mip in enumerate(info.mips):
             width, height = mip.width, mip.height
             if preserve_image_dimensions and source_size and mip_index == 0:
@@ -1749,7 +1758,9 @@ def patch_one_upk(upk_path: Path,
             if has_solid_color:
                 raw_texture = encode_solid_color_mip(str(solid_color), width, height, info.format_name)
             else:
-                raw_texture = encode_texture_mip(image_path, width, height, info.format_name, work_dir, texconv_path)
+                raw_texture = encode_texture_mip(
+                    image_path, width, height, info.format_name, work_dir, texconv_path, source_digest
+                )
             if len(raw_texture) != mip.element_count:
                 if not preserve_image_dimensions:
                     raise ValueError(f"Encoded mip size mismatch for {texture_name}")
@@ -1829,6 +1840,7 @@ def patch_textures_tfc_in_place(upk_path: Path,
                 f"{texture_name} format changed: expected {expected_fmt}, found {info.format_name}"
             )
         wrote_any = False
+        source_digest = texture_source_digest(image_path)
         for mip in info.mips:
             if mip.offset64 is None:
                 continue  # inline mip tail stays vanilla, like the ball path
@@ -1836,7 +1848,7 @@ def patch_textures_tfc_in_place(upk_path: Path,
             if not tfc_path.exists():
                 raise ValueError(f"Texture cache not found: {tfc_path}")
             raw_texture = encode_texture_mip(
-                image_path, mip.width, mip.height, info.format_name, work_dir, texconv_path
+                image_path, mip.width, mip.height, info.format_name, work_dir, texconv_path, source_digest
             )
             if len(raw_texture) != mip.element_count:
                 raise ValueError(f"Encoded mip size mismatch for {texture_name}")
@@ -2544,11 +2556,12 @@ def apply_ball(config: dict) -> int:
         if not tfc_path.exists():
             raise ValueError(f"Texture cache not found: {tfc_path}")
 
+        source_digest = texture_source_digest(diffuse)
         for mip in info.mips:
             if mip.offset64 is None:
                 continue
             raw_texture = encode_texture_mip(
-                diffuse, mip.width, mip.height, info.format_name, work_dir, texconv_path
+                diffuse, mip.width, mip.height, info.format_name, work_dir, texconv_path, source_digest
             )
             if len(raw_texture) != mip.element_count:
                 raise ValueError(
@@ -2607,7 +2620,7 @@ def apply_ball(config: dict) -> int:
                 if raw_texture is None:
                     raw_texture = encode_texture_mip(
                         diffuse, mip.width, mip.height, owner_info.format_name,
-                        work_dir, texconv_path
+                        work_dir, texconv_path, source_digest
                     )
                     encoded_inline_cache[cache_key] = raw_texture
                 if len(raw_texture) != mip.disk_size:
