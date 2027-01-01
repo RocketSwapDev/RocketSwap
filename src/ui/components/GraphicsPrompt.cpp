@@ -47,7 +47,7 @@ GraphicsPromptChoice DrawGraphicsPrompt(bool gameRunning) {
     const float innerWidth = width - m.xxl * 2.0f;
     const char* message = "UE6 Style looks best with every graphics setting at its highest. "
                           "The tall grass only shows when Detail mode is High.";
-    const char* note = "This can lower your FPS. You can put your old settings back on the Unreal Engine page.";
+    const char* note = "This can lower your FPS. Your normal settings are saved and come back when you switch to Unreal Engine 3.";
     const float messageHeight = draw::TextWrappedHeight(type::Role::ReadingBody, innerWidth, message);
     const float noteHeight = draw::TextWrappedHeight(type::Role::Body, innerWidth, note);
     const float checkHeight = std::max(CheckboxSize(), type::LineHeight(type::Role::Body));

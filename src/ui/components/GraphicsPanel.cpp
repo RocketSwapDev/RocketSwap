@@ -1,14 +1,13 @@
 #include "ui/components/GraphicsPanel.h"
 
 #include <windows.h>
-#include <shlobj.h>
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <filesystem>
 #include <vector>
 
-#include "backend/GraphicsSettings.h"
+#include "backend/EngineStyle.h"
 #include "ui/components/Button.h"
 #include "ui/components/Dropdown.h"
 #include "ui/components/Panel.h"
@@ -31,19 +30,10 @@ struct Graphics {
 };
 Graphics& Shared() { static Graphics value; return value; }
 
-std::filesystem::path SettingsFile() {
-    PWSTR docs = nullptr;
-    if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
-        throw std::runtime_error("Windows could not locate Documents.");
-    std::filesystem::path path(docs);
-    CoTaskMemFree(docs);
-    return path / L"My Games/Rocket League/TAGame/Config/TASystemSettings.ini";
-}
-
 void Reload(Graphics& g) {
     g.attempted = true;
     try {
-        const auto path = SettingsFile();
+        const auto path = backend::GraphicsSettingsFile();
         std::error_code ec;
         g.modified = std::filesystem::last_write_time(path, ec);
         g.config.Load(path);
@@ -63,7 +53,7 @@ void Refresh(Graphics& g) {
     if (g.error.empty() && g.config.current != g.config.pending) return;
     try {
         std::error_code ec;
-        const auto modified = std::filesystem::last_write_time(SettingsFile(), ec);
+        const auto modified = std::filesystem::last_write_time(backend::GraphicsSettingsFile(), ec);
         if (!ec && modified != g.modified) Reload(g);
     } catch (...) {}
 }
@@ -92,11 +82,20 @@ GraphicsLevel CurrentGraphicsLevel() {
     return graphics::Maxed(g.config.current) ? GraphicsLevel::Max : GraphicsLevel::Lower;
 }
 
+graphics::EngineSwitch SwitchEngineGraphics(bool gameRunning) {
+    const auto result = backend::SyncEngineGraphics(gameRunning);
+    if (result == graphics::EngineSwitch::Switched) Reload(Shared());
+    return result;
+}
+
 bool MaxOutGraphics(bool gameRunning, std::string& error) {
     Graphics& g = Shared();
     Reload(g);
     if (!g.error.empty()) { error = g.error; return false; }
     try {
+        // Never max out the other engine's settings by mistake.
+        if (SwitchEngineGraphics(gameRunning) == graphics::EngineSwitch::Waiting)
+            throw std::runtime_error("Close Rocket League first.");
         auto best = graphics::Preset(graphics::kMaxPreset);
         best[1].clear();  // keep the player's own motion blur and VSync choice
         best[8].clear();

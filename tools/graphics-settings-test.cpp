@@ -1,4 +1,4 @@
-#include "backend/GraphicsSettings.h"
+#include "backend/EngineGraphics.h"
 #include "app/FpsComparison.h"
 #include <iostream>
 
@@ -46,6 +46,49 @@ int wmain(int argc, wchar_t** argv) {
         auto own = Preset(kMaxPreset); own[1] = "True"; own[8] = "True"; own[12] = "1";
         Check(!Maxed(own)); own[12] = "16"; Check(Maxed(own));
         own[10] = "1"; Check(!Maxed(own)); own[10].clear(); own[13].clear(); Check(Maxed(own));
+        // Each engine keeps its own settings, and only while the game is closed.
+        {
+            const auto store = folder / L"engines/graphics.json";
+            const auto level = [&] { Config c; c.Load(path); return c.current; };
+            const std::string ini = "[SystemSettings]\r\nMotionBlur=True\r\nBloom=False\r\nScreenPercentage=85.000000\r\nDetailMode=0\r\nResX=1920\r\n";
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << ini;
+            fs::remove(config.Backup());
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::None && !fs::exists(store));
+            Check(SwitchEngine(path, store, true, true) == EngineSwitch::Waiting && !fs::exists(store));
+            Check(SwitchEngine(path, store, true, false) == EngineSwitch::Kept && Read(path) == ini);
+            Config ue6; ue6.Load(path); ue6.Select(Preset(kMaxPreset)); ue6.Save(false, false);
+            const auto best = level();
+            Check(Read(path) != ini && Maxed(best));
+            Check(SwitchEngine(path, store, true, false) == EngineSwitch::None && level() == best);
+            Check(SwitchEngine(path, store, false, true) == EngineSwitch::Waiting && level() == best);
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::Switched && Read(path) == ini);
+            // Options changed in the game stay with the engine that was in use.
+            auto changed = Read(path); changed.replace(changed.find("85.000000"), 9, "90.000000");
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << changed;
+            Check(SwitchEngine(path, store, true, false) == EngineSwitch::Switched && level() == best);
+            // Stopped while writing: the saved settings win, whatever the file holds.
+            auto stopped = LoadEngines(store); stopped.unfinished = true; SaveEngines(store, stopped);
+            std::ofstream(path, std::ios::binary | std::ios::trunc) << changed;
+            Check(SwitchEngine(path, store, true, false) == EngineSwitch::Switched && level() == best);
+            stopped = LoadEngines(store); stopped.ue6 = false; stopped.unfinished = true; SaveEngines(store, stopped);
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::Switched && Read(path) == changed);
+            Check(!LoadEngines(store).unfinished && Read(config.Backup()) == ini);
+            // A file that cannot be written keeps the switch open and the settings safe.
+            SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY);
+            blocked = false;
+            try { SwitchEngine(path, store, true, false); } catch (...) { blocked = true; }
+            SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_NORMAL);
+            Check(blocked && Read(path) == changed);
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::Switched && Read(path) == changed);
+            // A damaged or edited store never puts odd text in the game's file.
+            std::ofstream(store, std::ios::trunc) << R"({"ue6":true,"unfinished":false,"ue3Settings":{"Bloom":"True\nX=1","DetailMode":"1"},"ue6Settings":{}})";
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::Switched);
+            Check(Read(path).find("\nX=1") == std::string::npos && Read(path).find("Bloom=False") != std::string::npos &&
+                  Read(path).find("DetailMode=1") != std::string::npos);
+            std::ofstream(store, std::ios::trunc) << "{broken";
+            Check(SwitchEngine(path, store, false, false) == EngineSwitch::None);
+            fs::remove_all(folder / L"engines");
+        }
         fs::remove(config.Backup());
         if (argc == 2) {
             const auto original = Read(argv[1]);
@@ -68,7 +111,7 @@ int wmain(int argc, wchar_t** argv) {
         sample.Start(2);
         for (int i = 0; i < 7000; ++i) sample.Add(5);
         Check(!sample.slot && sample.after == 200 && sample.before == 100);
-        std::cout << "PASS: presets, backup, restore, running game guard, stale file guard and FPS comparison\n";
+        std::cout << "PASS: presets, backup, restore, settings per engine, running game guard, stale file guard and FPS comparison\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

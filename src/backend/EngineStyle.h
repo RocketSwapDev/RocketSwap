@@ -3,6 +3,8 @@
 #include <string>
 #include <utility>
 
+#include "backend/EngineGraphics.h"
+
 namespace rs::backend {
 // UE6 Style: taller arena grass and film colors inside the stock game files.
 // Applied last at launch and restored first after the game closes.
@@ -17,4 +19,9 @@ EngineStyleSettings LoadEngineStyle();
 bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error);
 std::pair<bool, std::string> PrepareEngineStyle(const std::filesystem::path& game, const std::filesystem::path& assets);
 std::pair<bool, std::string> RestoreEngineStyle(const std::filesystem::path& assets);
+// Rocket League's own TASystemSettings.ini.
+std::filesystem::path GraphicsSettingsFile();
+// Puts the chosen engine's graphics settings in place once the game is closed.
+// Throws a message for the player when it cannot.
+graphics::EngineSwitch SyncEngineGraphics(bool gameRunning);
 }

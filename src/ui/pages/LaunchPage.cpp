@@ -29,6 +29,7 @@
 #include "ui/components/Button.h"
 #include "app/Localization.h"
 #include "ui/components/Checkbox.h"
+#include "ui/components/GraphicsPanel.h"
 #include "ui/components/GraphicsPrompt.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
@@ -306,6 +307,10 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 app::Tr("Launch game");
             action.Max.x -= m.sm;
             bool start = Button("##launchGame", action, launchLabel, launch);
+            if (start) {
+                try { SwitchEngineGraphics(game.running); }
+                catch (const std::exception& e) { PushToast(ToastTone::Warning, "Graphics settings", e.what()); }
+            }
             if (start && GraphicsPromptNeeded()) {
                 OpenGraphicsPrompt();
                 start = false;

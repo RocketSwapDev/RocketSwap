@@ -323,6 +323,11 @@ bool RevertRocketSwapGameMods(backend::ServiceHub hub, const std::filesystem::pa
     hub.game->Refresh();
     const backend::GameStatus game = hub.game->Status();
     if (game.running) return false;
+    // The player picked another engine while the game was open.
+    try {
+        if (backend::SyncEngineGraphics(false) == graphics::EngineSwitch::Switched)
+            ui::LogInfo("Graphics", "The graphics settings of the chosen engine are back in place.");
+    } catch (const std::exception& e) { ui::LogError("Graphics", e.what()); }
     if (game.installPath.empty()) return true;
     bool ok = true;
 

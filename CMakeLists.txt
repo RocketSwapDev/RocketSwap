@@ -208,7 +208,7 @@ target_compile_definitions(RocketSwapUpdateSignatureContracts PRIVATE UNICODE _U
 target_link_libraries(RocketSwapUpdateSignatureContracts PRIVATE bcrypt)
 
 add_executable(RocketSwapGraphicsContracts EXCLUDE_FROM_ALL tools/graphics-settings-test.cpp)
-target_include_directories(RocketSwapGraphicsContracts PRIVATE src)
+target_include_directories(RocketSwapGraphicsContracts PRIVATE src third_party/json/single_include)
 target_compile_definitions(RocketSwapGraphicsContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 
 # RocketSwap 1.x and its updater look for "Rocket Swap.exe" first. Keep this

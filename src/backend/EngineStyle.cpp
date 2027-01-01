@@ -1,8 +1,10 @@
 #include "backend/EngineStyle.h"
 #include "backend/HelperLaunchError.h"
 #include <windows.h>
+#include <shlobj.h>
 #include <algorithm>
 #include <fstream>
+#include <mutex>
 #include <nlohmann/json.hpp>
 namespace rs::backend { namespace {
 using Json = nlohmann::json;
@@ -69,4 +71,17 @@ std::pair<bool, std::string> PrepareEngineStyle(const std::filesystem::path& gam
     return Run(assets, game, false);
 }
 std::pair<bool, std::string> RestoreEngineStyle(const std::filesystem::path& assets) { return Run(assets, {}, true); }
+std::filesystem::path GraphicsSettingsFile() {
+    PWSTR docs = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
+        throw std::runtime_error("Windows could not locate Documents.");
+    std::filesystem::path path(docs);
+    CoTaskMemFree(docs);
+    return path / L"My Games/Rocket League/TAGame/Config/TASystemSettings.ini";
+}
+graphics::EngineSwitch SyncEngineGraphics(bool gameRunning) {
+    static std::mutex mutex;  // the page, the launch and the clean-up after a game can all ask
+    std::lock_guard lock(mutex);
+    return graphics::SwitchEngine(GraphicsSettingsFile(), Folder() / L"graphics.json", LoadEngineStyle().enabled, gameRunning);
+}
 }

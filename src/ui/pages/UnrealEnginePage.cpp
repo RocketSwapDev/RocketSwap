@@ -105,10 +105,25 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             if (EngineCard(i ? "##engineUe6" : "##engineUe3", ImRect(x, y, x + cardWidth, y + cardHeight), kEngines[i], selected) && !selected) {
                 const auto before = settings_;
                 settings_.enabled = i == 1;
-                if (save(before))
-                    PushToast(ToastTone::Success, kEngines[i].name,
-                              i ? "Turned on for your next launch. The first launch takes a bit longer."
-                                : "Your next launch uses the normal look.");
+                if (save(before)) {
+                    std::string text = i ? "Turned on for your next launch. The first launch takes a bit longer."
+                                         : "Your next launch uses the normal look.";
+                    auto tone = ToastTone::Success;
+                    context.services.game->Refresh();
+                    try {
+                        switch (SwitchEngineGraphics(context.services.game->Status().running)) {
+                            case graphics::EngineSwitch::Kept: text += " Your normal graphics settings are saved."; break;
+                            case graphics::EngineSwitch::Switched:
+                                text += i ? " Your UE6 graphics settings are back." : " Your normal graphics settings are back."; break;
+                            case graphics::EngineSwitch::Waiting: text += " Your graphics settings switch when you close Rocket League."; break;
+                            case graphics::EngineSwitch::None: break;
+                        }
+                    } catch (const std::exception& e) {
+                        tone = ToastTone::Warning;
+                        text = std::string("Your graphics settings did not switch. ") + e.what();
+                    }
+                    PushToast(tone, kEngines[i].name, text);
+                }
             }
         }
     }
@@ -193,8 +208,9 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     }
 
     DrawGraphicsPanel(area, context, settings_.enabled && settings_.grass
-        ? "Ultra looks best. The lower presets give more FPS, but they hide the tall grass."
-        : "Ultra looks best. The lower presets give more FPS.");
+        ? "These settings are only for UE6 Style. Your normal ones come back when you switch to Unreal Engine 3. Lower presets hide the tall grass."
+        : settings_.enabled ? "These settings are only for UE6 Style. Your normal ones come back when you switch to Unreal Engine 3."
+                            : "These are your normal settings. UE6 Style keeps its own, so you can switch back at any time.");
     SkipTop(area, PageBottomPadding());
     ReserveTo(area.Min.y);
     EndScrollArea();
