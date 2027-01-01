@@ -15,6 +15,7 @@
 #include "backend/NativeAvatar.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
 #include "backend/NativeUnderglow.h"
@@ -4172,6 +4173,8 @@ public:
         // Custom cars are applied above appearance on the same package.
         // Unwind them first so appearance can verify its recorded preimage.
         const auto assets = ExecutableFolder() / L"assets";
+        const auto flips = RestoreUnlimitedFlips(assets);
+        if (!flips.first) { lastError_ = flips.second; return false; }
         const auto trainer = RestoreAerialTrainer(assets);
         if (!trainer.first) { lastError_ = trainer.second; return false; }
         const auto cars = RestoreCustomCars(assets);

@@ -3,6 +3,7 @@
 #include "backend/ArenaColors.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/LobbyBackgrounds.h"
 #include "backend/MatchMap.h"
 #include "backend/NativeUnderglow.h"
@@ -333,6 +334,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 23) DrawAerialTrainer(area, context);
     else if (selectedTab_ == 24) DrawFakeCredits(area, context);
     else if (selectedTab_ == 25) DrawFakeDrops(area, context);
+    else if (selectedTab_ == 26) DrawUnlimitedFlips(area, context);
 
 }
 
@@ -640,6 +642,57 @@ void MiscellaneousPage::DrawAerialTrainer(const ImRect& content, PageContext&) {
     const ImRect credit = TakeTop(area, std::round(20.f * theme::Active().scale()));
     draw::TextIn(ImGui::GetWindowDrawList(), type::Role::Caption, Inset(credit, m.xl, 0.0f), theme::C().textSecondary,
                  "Concept by TKO.");
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+}
+
+void MiscellaneousPage::DrawUnlimitedFlips(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##unlimitedFlips", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto config = backend::LoadUnlimitedFlips();
+    auto save = [&] {
+        std::string error;
+        if (!backend::SaveUnlimitedFlips(config, error)) PushToast(ToastTone::Error, "Unlimited Flips", error.c_str());
+        else PushToast(ToastTone::Success, "Unlimited Flips", "Saved. Applies the next time you launch through RocketSwap.");
+    };
+    const char* enabledHelp = "Flip again in the air as often as you want. Only works in offline Freeplay, never in matches.";
+    const char* keyHelp = "Press it in Freeplay to turn unlimited flips off or on.";
+    const char* textHelp = "Show \"Unlimited Flips ON\" in the corner of the game while it is on.";
+    const char* buttonHelp = "An extra toggle on your controller. Pick a button you don't use while driving.";
+    const float controlWidth = std::min(m.x6l * 4.0f, area.GetWidth() * 0.45f);
+    const auto rowHeight = [&](const char* help, float control) {
+        return ListRowHeight(app::Tr(help), area.GetWidth() - m.xl * 2.0f - control - m.x3l);
+    };
+    const float toggleWidth = ToggleSize().x;
+    const ImRect panel = TakeTop(area, rowHeight(enabledHelp, toggleWidth) + rowHeight(keyHelp, controlWidth) +
+                                           rowHeight(buttonHelp, controlWidth) + rowHeight(textHelp, toggleWidth) + m.md * 2.0f);
+    Surface(panel);
+    ImRect body = Inset(panel, 0.0f, m.md);
+    const auto rowControl = [&](const char* label, const char* help, float width, float height) {
+        const ImRect row = TakeTop(body, rowHeight(help, width));
+        if (row.Min.y > panel.Min.y + m.md) RowDivider(row, m.xl);
+        return ListRow(row, label, help, width, false, height);
+    };
+    if (Toggle("##flipsEnabled", rowControl("Enable Unlimited Flips", enabledHelp, toggleWidth, ToggleSize().y), config.enabled))
+        save();
+    const auto indexOf = [](const auto& choices, const std::string& value) {
+        return static_cast<int>(std::find(std::begin(choices), std::end(choices), value) - std::begin(choices));
+    };
+    int key = indexOf(backend::kUnlimitedFlipsKeys, config.key);
+    if (Dropdown("##flipsKey", rowControl("Toggle key", keyHelp, controlWidth, DropdownHeight()),
+                 {std::begin(backend::kUnlimitedFlipsKeys), std::end(backend::kUnlimitedFlipsKeys)}, key)) {
+        config.key = backend::kUnlimitedFlipsKeys[key];
+        save();
+    }
+    int button = indexOf(backend::kUnlimitedFlipsButtons, config.button);
+    if (Dropdown("##flipsButton", rowControl("Controller button", buttonHelp, controlWidth, DropdownHeight()),
+                 {"None", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Left stick click", "Right stick click"}, button)) {
+        config.button = backend::kUnlimitedFlipsButtons[button];
+        save();
+    }
+    if (Toggle("##flipsText", rowControl("Show text in game", textHelp, toggleWidth, ToggleSize().y), config.showText))
+        save();
     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
 }
 

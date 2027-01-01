@@ -32,6 +32,7 @@ protected:
     void DrawBoostColors(const ImRect& content, PageContext& context);
     void DrawInstantSuite(const ImRect& content, PageContext& context);
     void DrawAerialTrainer(const ImRect& content, PageContext& context);
+    void DrawUnlimitedFlips(const ImRect& content, PageContext& context);
     void DrawWheelCamber(const ImRect& content, PageContext& context);
     void DrawMatchMap(const ImRect& content, PageContext& context);
     void DrawMapMerge(const ImRect& content, PageContext& context);

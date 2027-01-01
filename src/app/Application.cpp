@@ -6,6 +6,7 @@
 #include "backend/LaunchSupport.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
@@ -363,6 +364,8 @@ bool RevertRocketSwapGameMods(backend::ServiceHub hub, const std::filesystem::pa
         }
     }
 
+    const auto unlimitedFlips = backend::RestoreUnlimitedFlips(assets);
+    if (!unlimitedFlips.first) { ok = false; ui::LogError("Unlimited Flips", unlimitedFlips.second); }
     const auto aerialTrainer = backend::RestoreAerialTrainer(assets);
     if (!aerialTrainer.first) { ok = false; ui::LogError("Aerial Trainer", aerialTrainer.second); }
     const auto customCars = backend::RestoreCustomCars(assets);

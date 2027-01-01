@@ -49,10 +49,12 @@ inline constexpr std::array tools{
          "ghost cars training"},
     Tool{"Fake Credits", "Experimental: toggle client-side Credits and Tournament Credits for Item Shop and Tournament Cups.", ToolCategory::Utility, icons::Icon::Star},
     Tool{"Fake Drops", "Spawn and remove client-side Drops that can be opened in-game.", ToolCategory::Utility, icons::Icon::Gift},
+    Tool{"Unlimited Flips", "Flip as often as you want in Freeplay, with no cooldown.", ToolCategory::Gameplay,
+         icons::Icon::Infinity, "dodge double jump flip reset no cooldown training"},
 };
 // Display order inside each category (index 5 / Underglow removed).
 inline constexpr std::array order{
     0, 1, 20, 21, 3, 10, 12, 13, 14, 16,
-    2, 4, 6, 15, 22, 23, 17, 18, 19, 7, 8, 9, 11, 24, 25
+    2, 4, 6, 15, 22, 23, 26, 17, 18, 19, 7, 8, 9, 11, 24, 25
 };
 }  // namespace rs::ui::plugins

@@ -122,6 +122,7 @@ enum class Icon {
     Flame,
     CarSide,
     Rim,
+    Infinity,
     COUNT_
 };
 

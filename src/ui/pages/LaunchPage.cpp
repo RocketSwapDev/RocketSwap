@@ -14,6 +14,7 @@
 #include "backend/WheelTrim.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "ui/pages/CustomTexturesPage.h"
 #include "update/GameKeys.h"
 #include <cmath>
@@ -348,6 +349,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // cars, palette, then underglow.
                             if (!swaps->RestoreSessionFiles())
                                 return std::make_pair(false, swaps->LastError());
+                            const auto recoveredFlips = backend::RestoreUnlimitedFlips(assets);
+                            if (!recoveredFlips.first) return recoveredFlips;
                             const auto recoveredTrainer = backend::RestoreAerialTrainer(assets);
                             if (!recoveredTrainer.first) return recoveredTrainer;
                             const auto recoveredCars = backend::RestoreCustomCars(assets);
@@ -399,9 +402,11 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             if (!customCars.first) return customCars;
                             const auto matchMap = backend::PrepareMatchMap(std::filesystem::u8path(*gameRoot), assets);
                             if (!matchMap.first) return matchMap;
-                            // Applied last on TAGame.upk, so it is restored first.
                             const auto aerialTrainer = backend::PrepareAerialTrainer(std::filesystem::u8path(*gameRoot), assets);
                             if (!aerialTrainer.first) return aerialTrainer;
+                            // Applied last on TAGame.upk, so it is restored first.
+                            const auto unlimitedFlips = backend::PrepareUnlimitedFlips(std::filesystem::u8path(*gameRoot), assets);
+                            if (!unlimitedFlips.first) return unlimitedFlips;
                             if (!swaps->ApplyEquipped()) return std::make_pair(false,
                                 std::string("Items and titles could not be prepared: ") + swaps->LastError());
                             auto session = backend::PrepareRuntimeSession();
@@ -420,6 +425,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             titles->StopPreparedProxy();
                             if(!swaps->RestoreSessionFiles())
                                 LogErrorDetailed("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]",swaps->LastError());
+                            const auto unlimitedFlips = backend::RestoreUnlimitedFlips(assets);
+                            if (!unlimitedFlips.first) LogError("Unlimited Flips", unlimitedFlips.second);
                             const auto aerialTrainer = backend::RestoreAerialTrainer(assets);
                             if (!aerialTrainer.first) LogError("Aerial Trainer", aerialTrainer.second);
                             const auto customCars = backend::RestoreCustomCars(assets);
