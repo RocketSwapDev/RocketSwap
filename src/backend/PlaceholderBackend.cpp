@@ -3781,7 +3781,9 @@ public:
         if (GetEnvironmentVariableW(L"LOCALAPPDATA", localData, MAX_PATH) > 0) {
             const auto config = std::filesystem::path(localData) / L"RocketSwapRS" / L"rank-spoof.tsv";
             std::ifstream input(config, std::ios::binary); std::string line;
-            if (input && std::getline(input, line) && RankDisplayRequested(line)) {
+            if (input) std::getline(input, line);
+            line = RankLaunchLine(line, LiveRanksPrepared(), LiveRewardsPrepared());
+            if (RankDisplayRequested(line)) {
                 std::vector<std::string> fields; size_t start = 0;
                 while (true) { size_t tab = line.find('\t', start); fields.push_back(line.substr(start, tab == std::string::npos ? tab : tab - start)); if (tab == std::string::npos) break; start = tab + 1; }
                 const auto root = launchRoot;

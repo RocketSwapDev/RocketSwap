@@ -173,13 +173,13 @@ def write_package(source, target, modified, provider):
     target.write_bytes(data)
 
 
-def build(source, target, keys, pixel_payload, module, work, developer=False, instant=None):
+def build(source, target, keys, pixel_payload, module, work, developer=False, instant=None, ranks=None, rewards=None):
     provider=editor.DecryptionProvider(str(keys))
     plain=work/(source.name+'.plain')
     editor.unpack_package(str(source),str(plain),provider)
     package=editor.parse_decrypted_package(plain)
     modified=bytearray(package.file_bytes)
-    count=0;instant_hooks=0
+    count=0;instant_hooks=0;reward_hooks=0
     for item in package.exports:
         if package.export_class_name(item)!='SwfMovie': continue
         prop=next((p for p in editor.parse_serialized_properties(package,item,None) if p.name=='RawData'),None)
@@ -197,10 +197,20 @@ def build(source, target, keys, pixel_payload, module, work, developer=False, in
             from instant_suite_movie import patch_movie as instant_movie
             updated=instant_movie(result or original,Path(__file__).with_name('InstantSuite.abc').read_bytes(),instant)
             if updated is not None:result=updated;instant_hooks+=1
+        if ranks is not None:
+            import rank_display
+            updated=rank_display.patch_movie(result or original,rank_display.module(),ranks)
+            if updated is None:raise ValueError('Unsupported playlist tiles in '+source.name)
+            result=updated
+        if rewards is not None:
+            import rank_display
+            updated=rank_display.patch_movie(result or original,rank_display.module(),rewards,rank_display.hook_rewards)
+            if updated is not None:result=updated;reward_hooks+=1
         if result is not None:
             modified[start+4:start+4+size]=result;count+=1
     if instant is not None and source.name in INSTANT_PACKAGES and instant_hooks==0:
         raise ValueError('Unsupported Instant Suite game UI; no files were installed')
+    if rewards is not None and reward_hooks!=1:raise ValueError('Unsupported season reward display in '+source.name)
     if not count: raise ValueError('No supported appearance control in '+source.name)
     if source.name == 'Startup.upk' and pixel_payload is not None:
         from avatar_texture import add_private_texture
@@ -486,10 +496,14 @@ def prepare(args):
     with tempfile.TemporaryDirectory(prefix='prepare-',dir=state) as folder:
         work=Path(folder)
         for name, expected in STOCK.items():
-            if not picture and name not in INSTANT_PACKAGES:continue
-            # Rank Spoofer owns the Play menu for this launch. The picture still
-            # shows everywhere else, and the two edits never share this file.
-            if name in RANK_PACKAGES and getattr(args,'rank_display',False):continue
+            # With the live connection, the Play menu asks RocketSwap for its ranks.
+            live_ranks=developer and name in RANK_PACKAGES
+            live_rewards=developer and name in INSTANT_PACKAGES
+            # Without it, or for a menu it does not know yet, Rank Spoofer edits that
+            # file after this step, so it must stay stock. The picture still shows
+            # everywhere else.
+            optional=name in RANK_PACKAGES and (not picture or getattr(args,'rank_display',False))
+            if not live_ranks and (optional or (not picture and name not in INSTANT_PACKAGES)):continue
             # The live scoreboard also exists in GFxShell's shared code library.
             # Badge viewers need the same UI coverage with or without portraits.
             # pixel_payload=None already leaves all avatar imagery unchanged.
@@ -509,6 +523,7 @@ def prepare(args):
                 expected = SHELL_ORIGINALS[before]
                 original=state.parent/('MenuTicker/Backups/GFxShell_SF.'+expected[:8]+'.orig.upk')
             elif before!=expected:
+                if optional:continue
                 if developer and not picture and instant is None:
                     # Titles are optional, so launch continues, but say why they are missing.
                     title_package_status(state,name,before)
@@ -521,18 +536,29 @@ def prepare(args):
             backup=state/'backups'/(expected+'.upk')
             if not backup.exists(): atomic(backup,original.read_bytes())
             if digest(backup)!=expected: raise ValueError('The profile-picture backup failed verification')
-            output=work/name
+            output=work/name;titles=developer and (picture or name in INSTANT_PACKAGES);ranks=rewards=None
+            if live_ranks or live_rewards:
+                import rank_display
+                if live_ranks:ranks=rank_display.wire(state.parent)
+                else:rewards=rank_display.reward_wire(state.parent)
             cache=PreparedCache(state/'prepared-cache',dict(file=name,source=before,
                 pixels=hashlib.sha256(pixel_payload or b'').hexdigest(),module=hashlib.sha256(module).hexdigest(),
-                developer=hashlib.sha256(Path(__file__).with_name('DeveloperTitle.abc').read_bytes()).hexdigest() if developer else '',
-                developerRenderer=2 if developer else 0,instant=instant if name in INSTANT_PACKAGES else None,
+                developer=hashlib.sha256(Path(__file__).with_name('DeveloperTitle.abc').read_bytes()).hexdigest() if titles else '',
+                developerRenderer=2 if titles else 0,instant=instant if name in INSTANT_PACKAGES else None,
                 instantModule=digest(Path(__file__).with_name('InstantSuite.abc')) if instant is not None and name in INSTANT_PACKAGES else '',
                 instantRenderer=3 if instant is not None and name in INSTANT_PACKAGES else 0,
-                keys=digest(args.keys)))
+                keys=digest(args.keys))|(dict(ranks=ranks,rewards=rewards,rankModule=rank_display.module_hash(),rankRenderer=rank_display.GENERATOR) if live_ranks or live_rewards else {}))
             if cache.load(work,[name]): cache_hits+=1
             else:
-                build(source,output,args.keys,pixel_payload,module,work,developer,instant)
-                cache.save(work,[name])
+                try:build(source,output,args.keys,pixel_payload,module,work,titles,instant,ranks,rewards)
+                except (ValueError,struct.error,IndexError,StopIteration):
+                    if not live_ranks and not live_rewards:raise
+                    # Ranks and rewards still work through Rank Spoofer, and the rest without them.
+                    if optional:continue
+                    live_ranks=live_rewards=False;build(source,output,args.keys,pixel_payload,module,work,titles,instant)
+                else:cache.save(work,[name])
+            if live_ranks:records['liveRanks']=True
+            if live_rewards:records['liveRewards']=True
             records['files'][name]={'before':before,'original':expected,'applied':digest(output)}
         # A detached helper owns rollback even when the desktop app crashes.
         ready=state/('ready-'+uuid.uuid4().hex)

@@ -124,7 +124,7 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
     </td>
     <td width="50%" valign="top">
       <b>🏆 Ranks &amp; Identity</b><br><br>
-      ✅ <b>Custom Rank</b> — set your rank, playlist &amp; season rewards<br>
+      ✅ <b>Custom Rank</b> — set your rank, playlist &amp; season rewards, even while the game is open<br>
       ✅ <b>Custom Ping</b> — set a custom ping value (0–999 ms)<br>
       ✅ <b>Custom Display Name</b> — unlimited local name changes<br>
       ✅ <b>Custom Friends List</b> — add entries to your local friends list<br>

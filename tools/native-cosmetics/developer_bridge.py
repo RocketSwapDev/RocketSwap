@@ -232,7 +232,7 @@ def workshop_launch_wire(data_root,delivered):
 class Bridge:
     def __init__(self,root,peer=game_peer,port=PORT):
         self.root=root;self.peer=peer;self.port=port;self.server=None;self.thread=None;self.polls=0
-        self.lock=threading.Lock();self.observed=0;self.rejected=0;self.last_request=0;self.last_poll=0;self.identity=False;self.served_count=0;self.delivered_invites=set();self.delivered_names=set();self.delivered_freeplay=set();self.players={}
+        self.lock=threading.Lock();self.observed=0;self.rejected=0;self.last_request=0;self.last_poll=0;self.identity=False;self.served_count=0;self.delivered_invites=set();self.delivered_names=set();self.delivered_freeplay=set();self.players={};self.newest=0
     def remember_players(self,ids):
         """Notes who the game's scoreboard shows. True when someone is new.
 
@@ -258,6 +258,7 @@ class Bridge:
         event_api.CreateEventW.argtypes=[ctypes.c_void_p,ctypes.c_int,ctypes.c_int,ctypes.c_wchar_p]
         event_api.CreateEventW.restype=ctypes.c_void_p
         event_api.WaitForSingleObject.argtypes=[ctypes.c_void_p,ctypes.c_uint32]
+        event_api.SetEvent.argtypes=[ctypes.c_void_p]
         event_api.CloseHandle.argtypes=[ctypes.c_void_p]
         owner.edit_event=event_api.CreateEventW(None,False,False,r'Local\RocketSwapLobbyAppearanceV4')
         owner.event_api=event_api
@@ -282,10 +283,17 @@ class Bridge:
                     # only sort the list below and never leave this computer.
                     account,_,players=account.partition(';')
                     watching=account.endswith(':watch')
+                    with owner.lock:owner.newest+=1;mine=owner.newest
                     if watching:account=account[:-6]
                     new_player=owner.remember_players([account,*players.split(',')])
                     if watching and not new_player and owner.edit_event:
-                        event_api.WaitForSingleObject(owner.edit_event,4000)
+                        woken=event_api.WaitForSingleObject(owner.edit_event,4000)==0
+                        # The game keeps one request. If another menu replaced this one,
+                        # nobody reads this reply: leave the change for the newer one.
+                        with owner.lock:replaced=owner.newest!=mine
+                        if replaced:
+                            if woken:event_api.SetEvent(owner.edit_event)
+                            self.close_connection=True;return
                     identity=normalize(account or query.get('account',[''])[0])
                     if identity:
                         value=dict(primaryId=identity,gameProcessId=pid,observedAtMs=int(time.time()*1000))
@@ -310,6 +318,9 @@ class Bridge:
                             inst=instant_wire(inst_cfg)
                         except (OSError,ValueError,TypeError):
                             inst='0|0|stay|0|current|0|0|0'
+                        # Extra fields that only the menus' rank display reads.
+                        from rank_display import fields as rank_fields
+                        inst+=rank_fields(owner.root.parent)
                         with owner.lock:
                             inv=invite_wire(owner.root.parent,owner.delivered_invites)
                             lname=live_name_wire(owner.root.parent,owner.delivered_names)

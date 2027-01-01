@@ -4,6 +4,7 @@ import argparse,hashlib,json,marshal,os,shutil,struct,subprocess,sys,tempfile,ty
 from unittest.mock import patch
 from PyInstaller.archive.readers import CArchiveReader
 import native_avatar as source_avatar
+import rank_display
 from avatar_movie import plain,tags
 
 ROOT=Path(__file__).resolve().parents[2]
@@ -60,9 +61,11 @@ def run(runtime,reward_runtime,instant=False):
                 commands.append(command)
                 Path(command[command.index('--ready')+1]).write_bytes(b'ready')
                 return types.SimpleNamespace(pid=12345,poll=lambda:None)
+            # Rank Spoofer edits these menus only when they cannot follow RocketSwap
+            # live, so this checks a launch without live ranks and rewards.
             # Preparation and recovery are confined to this disposable game.
             # The installed game can remain open; no production guard is changed.
-            with patch.object(avatar,'closed',lambda:None),patch.object(avatar.subprocess,'Popen',watcher),patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',str(runtime)):
+            with patch.object(avatar,'RANK_PACKAGES',set()),patch.object(rank_display,'hook_rewards',lambda *_:None),patch.object(avatar,'closed',lambda:None),patch.object(avatar.subprocess,'Popen',watcher),patch.object(sys,'frozen',True,create=True),patch.object(sys,'executable',str(runtime)):
                 avatar.prepare(args)
             journal=json.loads((state/'session.json').read_text())
             assert set(journal['files'])=={'GFxShell_SF.upk','Startup.upk'}

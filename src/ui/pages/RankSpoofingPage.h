@@ -14,10 +14,12 @@ private:
     void Save();
     bool SaveRanks(const char* title, const std::string& body);
     bool Restore(PageContext&);
+    void CheckLive(PageContext&);
     void DrawSeasonRewards(const ImRect&, PageContext&);
     std::array<Entry, kPlaylistCount> entries_{};
     std::string restoreError_;
-    bool rewardsOnly_ = false, loaded_ = false, restoreSeason_ = false;
+    bool rewardsOnly_ = false, loaded_ = false, restoreSeason_ = false, live_ = false, liveRewards_ = false;
+    double nextLiveCheck_ = 0.0;
     int selected_ = 1, tier_ = 22, mmr_ = 2000, reward_ = 0, wins_ = 0, tab_ = 0;
 };
 }
