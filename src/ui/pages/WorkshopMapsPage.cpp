@@ -133,20 +133,21 @@ float ImagePill(ImDrawList* dl, const ImVec2& topLeft, icons::Icon icon, const c
 void DrawArtwork(ImDrawList* dl, const ImRect& box, const std::string& thumbnailPath,
                  PageContext& context, float rounding) {
     const theme::Palette& c = theme::C();
-    draw::Rect(dl, box, c.surfaceInset, rounding);
+    draw::Rect(dl, box, c.surfaceInset, rounding, ImDrawFlags_RoundCornersTop);
     const platform::Texture texture = context.Image(thumbnailPath);
-    if (texture.valid()) draw::ImageCover(dl, texture.id, texture.size, box, rounding);
+    if (texture.valid()) draw::ImageCover(dl, texture.id, texture.size, box, rounding,
+                                          IM_COL32_WHITE, ImDrawFlags_RoundCornersTop);
     else icons::DrawCentered(dl, icons::Icon::Workshop, box.GetCenter(),
                              std::min(box.GetWidth(), box.GetHeight()) * 0.36f, c.textDisabled);
 }
 
-// Map artwork with its stats over a soft scrim, and the slot it is in.
+// Map artwork flush with the top of its card, with its stats over a soft scrim,
+// and the slot it is in.
 void DrawThumbnail(ImDrawList* dl, const ImRect& box, const backend::WorkshopMap& map,
                    const std::string& slotLabel, PageContext& context) {
     const theme::Palette& c = theme::C();
     const theme::Metrics& m = theme::M();
     DrawArtwork(dl, box, map.thumbnailPath, context, m.radiusMd);
-    draw::RectOutline(dl, box, c.borderSubtle, m.radiusMd);
 
     const ImU32 pillFill = theme::Hex(0x05070A, 0.72f);
     const std::string downloads = map.subscribers > 0 ? workshopfmt::CompactCount(map.subscribers) : "";
@@ -160,7 +161,7 @@ void DrawThumbnail(ImDrawList* dl, const ImRect& box, const backend::WorkshopMap
                                     IM_COL32(0, 0, 0, 0), IM_COL32(0, 0, 0, 0),
                                     theme::Hex(0x05070A, 0.70f), theme::Hex(0x05070A, 0.70f));
         dl->PopClipRect();
-        float x = box.Min.x + m.sm;
+        float x = box.Min.x + m.md;
         const float y = box.Max.y - m.sm - pillH;
         if (rating[0]) {
             x += ImagePill(dl, ImVec2(x, y), icons::Icon::Star, rating, theme::Hex(0xF5C451), pillFill) + m.xs;
@@ -172,7 +173,7 @@ void DrawThumbnail(ImDrawList* dl, const ImRect& box, const backend::WorkshopMap
     if (!slotLabel.empty()) {
         const std::string label = "In " + slotLabel;
         const float pillW = ImagePillWidth(icons::Icon::CheckCircle, label.c_str());
-        ImagePill(dl, ImVec2(box.Max.x - m.sm - pillW, box.Min.y + m.sm), icons::Icon::CheckCircle,
+        ImagePill(dl, ImVec2(box.Max.x - m.md - pillW, box.Min.y + m.md), icons::Icon::CheckCircle,
                   label.c_str(), c.success, pillFill);
     }
 }
@@ -481,7 +482,7 @@ void WorkshopMapsPage::Draw(const ImRect& content, PageContext& context) {
                 ComputeGrid(listWidth, std::round(300.0f * scale), m.md, 1, 4);
             const float thumbH = std::round(132.0f * scale);
             const float descLineH = type::LineHeight(type::Role::Secondary);
-            const float cardHeight = std::round(m.md * 2.0f + thumbH + m.md +
+            const float cardHeight = std::round(thumbH + m.md * 2.0f +
                                                 type::LineHeight(type::Role::CardTitle) + m.xxs +
                                                 type::LineHeight(type::Role::Caption) + m.sm +
                                                 descLineH * 2.0f + m.md +
@@ -511,12 +512,6 @@ void WorkshopMapsPage::Draw(const ImRect& content, PageContext& context) {
 
                 draw::Rect(dl, state.bounds,
                            theme::Mix(c.surface, c.surfaceHover, state.hover), m.radiusMd);
-                // Only an install in progress is outlined; clicking a card does not
-                // leave a highlight behind.
-                draw::RectOutline(dl, state.bounds,
-                                  theme::Mix(theme::Mix(c.border, c.borderStrong, state.hover),
-                                             c.accent, installingThis ? 1.0f : 0.0f),
-                                  m.radiusMd);
 
                 std::string slotLabel;
                 for (const auto& slot : installedSlots_) {
@@ -526,9 +521,15 @@ void WorkshopMapsPage::Draw(const ImRect& content, PageContext& context) {
                     }
                 }
 
-                ImRect inner = Inset(state.bounds, m.md, m.md);
-                const ImRect thumb = TakeTop(inner, thumbH);
-                DrawThumbnail(dl, thumb, map, slotLabel, context);
+                ImRect cardArea = state.bounds;
+                DrawThumbnail(dl, TakeTop(cardArea, thumbH), map, slotLabel, context);
+                // Drawn over the artwork so the card keeps one clean edge. Only an install in
+                // progress is highlighted; clicking a card does not leave a highlight behind.
+                draw::RectOutline(dl, state.bounds,
+                                  theme::Mix(theme::Mix(c.border, c.borderStrong, state.hover),
+                                             c.accent, installingThis ? 1.0f : 0.0f),
+                                  m.radiusMd);
+                ImRect inner = Inset(cardArea, m.md, 0.0f, m.md, m.md);
                 SkipTop(inner, m.md);
 
                 const std::string title = draw::Truncate(type::Role::CardTitle, map.name.c_str(), inner.GetWidth());

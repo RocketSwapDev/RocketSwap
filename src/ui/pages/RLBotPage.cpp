@@ -16,7 +16,7 @@
 #include "ui/components/Dropdown.h"
 #include "ui/components/EmptyState.h"
 #include "ui/components/IconButton.h"
-#include "ui/components/SegmentedControl.h"
+#include "ui/components/Tabs.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/SearchField.h"
@@ -531,7 +531,7 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
         return;
     }
 
-    ImRect area = PageColumn(content.GetWidth(), 1160.0f * scale);
+    ImRect area = PageColumn(content.GetWidth());
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     // =========================================================================
@@ -1035,11 +1035,9 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
     }
 
     // Pool toolbar: search, filter segments, result count.
-    static const std::vector<std::string> kFilterLabels = {"All", "Built-in", "Custom", "1v1", "Teamplay", "Special"};
-    SegmentedOptions segOpt;
-    segOpt.compact = true;
-    const float segW = SegmentedWidth(kFilterLabels, segOpt);
-    const float segH = SegmentedHeight(segOpt);
+    static const std::vector<TabItem> kFilterLabels = {{"All"}, {"Built-in"}, {"Custom"}, {"1v1"}, {"Teamplay"}, {"Special"}};
+    const float segW = TabsWidth(kFilterLabels);
+    const float segH = TabsHeight();
     const float toolbarH = std::max(SearchFieldHeight(), segH);
     ImRect poolHeader = TakeTop(area, toolbarH);
     const float searchW = std::clamp(poolHeader.GetWidth() - segW - m.lg - 90.0f * scale, 180.0f * scale, 360.0f * scale);
@@ -1050,10 +1048,10 @@ void RLBotPage::Draw(const ImRect& content, PageContext& context) {
                        poolHeader.Min.x + searchW, poolHeader.GetCenter().y + SearchFieldHeight() * 0.5f),
                 search_, sfo);
     const float segX = poolHeader.Min.x + searchW + m.lg;
-    SegmentedControl("##rlbotPoolFilter",
+    Tabs("##rlbotPoolFilter",
                      ImRect(segX, poolHeader.GetCenter().y - segH * 0.5f,
                             std::min(segX + segW, poolHeader.Max.x), poolHeader.GetCenter().y + segH * 0.5f),
-                     kFilterLabels, filterTab_, segOpt);
+                     kFilterLabels, filterTab_);
     SkipTop(area, m.lg);
 
     // Build unified card list: Built-ins (if matching) + ALL matching community bots

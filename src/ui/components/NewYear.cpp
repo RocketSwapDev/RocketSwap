@@ -315,8 +315,8 @@ NewYearBannerAction DrawNewYearBanner(const ImRect& b, app::NewYear date, double
     float right = b.Max.x - m.lg;
     const auto pill = [&](const char* id, const char* label) {
         const float width = type::Measure(Role::ButtonSmall, label).x + 24.0f * s;
-        const ImVec2 corner(right - width, b.Max.y - m.sm - 24.0f * s);
-        const ImRect box(corner, corner + ImVec2(width, 24.0f * s));
+        const ImVec2 corner(right - width, std::round(b.GetCenter().y - 14.0f * s));
+        const ImRect box(corner, corner + ImVec2(width, 28.0f * s));
         right = box.Min.x - m.sm;
         ImGui::SetCursorScreenPos(box.Min);
         const bool clicked = ImGui::InvisibleButton(id, box.GetSize());

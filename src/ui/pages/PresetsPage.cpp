@@ -306,7 +306,6 @@ void PresetsPage::Draw(const ImRect& content, PageContext& context) {
     ImRect area(origin.x, origin.y, origin.x + viewport.GetWidth() - m.xl,
                 origin.y + 1.0e5f);
     PageHeader(TakeTop(area, PageHeaderHeight("Share a car design, or save and import your items and swaps.", area.GetWidth())), "Presets", "Share a car design, or save and import your items and swaps.");
-    SkipTop(area, m.xl);
 
     if (importing_ && importTask_.valid() &&
         importTask_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {

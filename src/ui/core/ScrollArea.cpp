@@ -120,7 +120,7 @@ void EndScrollArea() {
         }
     }
 
-    if (maxScroll > 0.5f && viewport > 0.0f) {
+    if (state.options.showBar && maxScroll > 0.5f && viewport > 0.0f) {
         const float trackWidth = kTrackWidth * scale;
         const ImRect track(inner.Max.x - trackWidth, inner.Min.y, inner.Max.x, inner.Max.y);
 

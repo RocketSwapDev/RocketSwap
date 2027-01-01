@@ -9,8 +9,8 @@
 #include "backend/RankProvider.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
-#include "ui/components/SegmentedControl.h"
 #include "ui/components/StatusBadge.h"
+#include "ui/components/Tabs.h"
 #include "ui/components/Toast.h"
 #include "ui/ConsoleLog.h"
 #include "ui/core/Draw.h"
@@ -56,15 +56,15 @@ void HeroStat(ImDrawList* dl, ImRect col, const char* label, type::Role valueRol
     const theme::Palette& c = theme::C();
     const theme::Metrics& m = theme::M();
     const float lblH = type::LineHeight(type::Role::Overline);
-    const float valH = type::LineHeight(valueRole);
+    // Every column uses the tallest value row, so labels and captions line up.
+    const float valH = type::LineHeight(type::Role::Display);
     const float subH = type::LineHeight(type::Role::Caption);
     const float total = lblH + m.xs + valH + m.xxs + subH;
     col.Min.y = std::round(col.GetCenter().y - total * 0.5f);
     draw::TextIn(dl, type::Role::Overline, TakeTop(col, lblH), c.textTertiary, label,
                  draw::Align::Left);
     SkipTop(col, m.xs);
-    draw::TextIn(dl, valueRole, TakeTop(col, valH), valueCol, value.c_str(), draw::Align::Left,
-                 false);
+    draw::TextIn(dl, valueRole, TakeTop(col, valH), valueCol, value.c_str(), draw::Align::Left);
     SkipTop(col, m.xxs);
     draw::TextIn(dl, type::Role::Caption, TakeTop(col, subH), subCol, sub.c_str(), draw::Align::Left,
                  false);
@@ -96,7 +96,7 @@ void Hero(ImRect& area, const backend::SessionSummary& s, const backend::RankInf
 
     HeroStat(dl, colAt(1), "WIN RATE", type::Role::Display, games ? (Int(rate) + "%") : "--",
              games ? c.success : c.textDisabled,
-             games ? (Int(s.wins) + " W   -   " + Int(s.losses) + " L") : "", c.textSecondary);
+             games ? (Int(s.wins) + " W   -   " + Int(s.losses) + " L") : "No matches yet", c.textSecondary);
 
     const bool haveRank = rank.loaded && rank.ranked && rank.mmr > 0;
     HeroStat(dl, colAt(2), "CURRENT RANK", type::Role::SectionTitle,
@@ -297,12 +297,10 @@ void TrackerPage::Draw(const ImRect& content, PageContext& context) {
     }
     const auto& live = t.Live();
 
-    static const std::vector<std::string> views = {"Overview", "History"};
+    static const std::vector<TabItem> views = {{"Overview"}, {"History"}};
     if (context.requestedSection >= 0) state.viewIndex = context.requestedSection;
     state.viewIndex = std::clamp(state.viewIndex, 0, 1);
-    SegmentedOptions o;
-    o.compact = true;
-    SegmentedControl("##trackerViews", TakeTop(a, SegmentedHeight(o)), views, state.viewIndex, o);
+    Tabs("##trackerViews", TakeTop(a, TabsHeight()), views, state.viewIndex);
     SkipTop(a, m.xl);
 
     if (state.viewIndex == 0) {
@@ -317,15 +315,12 @@ void TrackerPage::Draw(const ImRect& content, PageContext& context) {
         SkipTop(a, m.xl);
         Results(a, t.RecentMatches(), 6, "Recent results");
     } else {
-        static const std::vector<std::string> modes = {"All matches", "1v1", "2v2", "3v3"};
+        static const std::vector<TabItem> modes = {{"All matches"}, {"1v1"}, {"2v2"}, {"3v3"}};
         state.playlistIndex = std::clamp(state.playlistIndex, 0, 3);
-        SegmentedOptions filter;
-        filter.compact = true;
-        SegmentedControl("##historyMode", TakeTop(a, SegmentedHeight(filter)), modes,
-                         state.playlistIndex, filter);
+        Tabs("##historyMode", TakeTop(a, TabsHeight()), modes, state.playlistIndex);
         SkipTop(a, m.xl);
         std::vector<backend::MatchRecord> history;
-        const std::string wanted = state.playlistIndex ? modes[state.playlistIndex] : "";
+        const std::string wanted = state.playlistIndex ? modes[state.playlistIndex].label : "";
         for (const auto& match : t.RecentMatches())
             if (wanted.empty() || match.playlist == wanted) history.push_back(match);
         Results(a, history, 50,

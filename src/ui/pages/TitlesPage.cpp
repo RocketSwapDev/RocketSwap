@@ -774,7 +774,7 @@ void TitlesPage::Draw(const ImRect& content, PageContext& context) {
         const char* tabName = crates ? "Crates titles" : "Special titles";
         ImGui::SetCursorScreenPos(area.Min);
         if (BeginScrollArea(crates ? "##cratesTitlesTab" : "##specialTitlesTab", area.GetSize())) {
-            ImRect canvas = PageColumn(area.GetWidth(), 1040.0f * scale);
+            ImRect canvas = NestedColumn(area.GetWidth());
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const auto st = app::SpecialTitles::Instance().Status();
             auto ownsRoleKey = [&](const char* key) -> bool {
@@ -1090,7 +1090,7 @@ void TitlesPage::Draw(const ImRect& content, PageContext& context) {
         };
         ImGui::SetCursorScreenPos(area.Min);
         if (BeginScrollArea("##customTitleStudio", area.GetSize())) {
-            ImRect canvas = PageColumn(area.GetWidth(), 1080.0f * scale);
+            ImRect canvas = NestedColumn(area.GetWidth());
             ImDrawList* dl = ImGui::GetWindowDrawList();
             const bool stacked = canvas.GetWidth() < 560.0f * scale;
             const float rightWidth = std::round(canvas.GetWidth() * 0.42f);
