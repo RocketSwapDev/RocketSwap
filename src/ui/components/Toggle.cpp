@@ -56,7 +56,9 @@ bool Toggle(const char* id, const ImRect& bounds, bool& value, const ToggleOptio
     const float travelMax = box.Max.x - inset - knobRadius;
     const float cx = travelMin + (travelMax - travelMin) * on;
 
-    const ImU32 knob = options.disabled ? c.textDisabled : theme::Hex(0xFFFFFF);
+    // A white knob would vanish on a near-white accent.
+    const ImU32 onKnob = theme::RelativeLuminance(c.accent) > 0.75f ? c.onAccent : theme::Hex(0xFFFFFF);
+    const ImU32 knob = options.disabled ? c.textDisabled : theme::Mix(theme::Hex(0xFFFFFF), onKnob, on);
     const ImRect knobBox(cx - knobRadius - stretch * (1.0f - on), box.GetCenter().y - knobRadius,
                          cx + knobRadius + stretch * on, box.GetCenter().y + knobRadius);
     draw::Rect(dl, knobBox, knob, knobRadius);

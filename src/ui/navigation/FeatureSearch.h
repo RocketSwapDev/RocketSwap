@@ -5,6 +5,7 @@
 #include <string>
 #include <string_view>
 
+#include "app/Localization.h"
 #include "ui/navigation/Navigation.h"
 #include "ui/navigation/Plugins.h"
 
@@ -83,16 +84,18 @@ inline std::vector<Feature> FindFeatures(const std::string& query) {
         {Settings, "Error reports", "diagnostics", 0},
         {Settings, "Display language", "translation", 1},
         {Settings, "Feature checks", "health", 2},
-        {Settings, "Appearance", "theme background animated christmas new year branding", 3},
+        {Settings, "Appearance", "theme accent color font background animated christmas new year branding", 3},
     };
     const auto key = SearchKey(query);
     std::vector<std::pair<int, Feature>> matches;
     auto add = [&](Feature item, const char* aliases = "") {
+        const std::string english = SearchKey(item.label);  // still found in other languages
+        item.label = app::Tr(item.label);
         const auto label = SearchKey(item.label);
         const auto pos = label.find(key);
         if (pos != std::string::npos)
             matches.emplace_back(label == key ? 0 : pos == 0 ? 1 : 2, item);
-        else if (SearchKey(aliases).find(key) != std::string::npos ||
+        else if (english.find(key) != std::string::npos || SearchKey(aliases).find(key) != std::string::npos ||
                  SearchKey(item.keywords).find(key) != std::string::npos ||
                  SearchKey(std::string(app::PageTitle(item.page)) + item.label).find(key) != std::string::npos)
             matches.emplace_back(3, item);

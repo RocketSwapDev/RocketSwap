@@ -134,7 +134,7 @@ void FakeFriendsPage::Draw(const ImRect& content, PageContext&) {
     const float scale = theme::Active().scale();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##fakeFriends", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), std::round(920.0f * scale));
+    ImRect area = PageColumn(content.GetWidth());
     const float width = area.GetWidth();
     ImDrawList* drawList = ImGui::GetWindowDrawList();
 
@@ -148,9 +148,12 @@ void FakeFriendsPage::Draw(const ImRect& content, PageContext&) {
         "Add by Epic ID",
         "Entries are stored only on this Windows account. Full IDs are hidden after saving.");
 
-    ImRect addPanel = TakeTop(area, std::round(245.0f * scale));
+    const float fieldBlock = type::LineHeight(type::Role::Label) + metrics.sm + SearchFieldHeight();
+    const float actionsH = std::max(ButtonHeight(ButtonSize::Medium),
+        type::LineHeight(type::Role::BodyStrong) + metrics.xxs + type::LineHeight(type::Role::Secondary));
+    ImRect addPanel = TakeTop(area, std::round(metrics.xl * 2.0f + fieldBlock * 2.0f + metrics.lg + metrics.xl + actionsH));
     Surface(addPanel);
-    ImRect form = Inset(addPanel, metrics.xl, metrics.lg);
+    ImRect form = Inset(addPanel, metrics.xl, metrics.xl);
     draw::TextIn(drawList, type::Role::Label,
                  TakeTop(form, type::LineHeight(type::Role::Label)), colors.textSecondary,
                  "Epic account ID", draw::Align::Left);
@@ -159,7 +162,7 @@ void FakeFriendsPage::Draw(const ImRect& content, PageContext&) {
     idOptions.placeholder = "32 hexadecimal characters";
     idOptions.maxLength = 32;
     TextField("##fakeFriendEpicId", TakeTop(form, SearchFieldHeight()), accountId_, idOptions);
-    SkipTop(form, metrics.md);
+    SkipTop(form, metrics.lg);
     draw::TextIn(drawList, type::Role::Label,
                  TakeTop(form, type::LineHeight(type::Role::Label)), colors.textSecondary,
                  "Local display name", draw::Align::Left);
@@ -168,14 +171,14 @@ void FakeFriendsPage::Draw(const ImRect& content, PageContext&) {
     nameOptions.placeholder = "Name shown in your local friends list";
     nameOptions.maxLength = 64;
     TextField("##fakeFriendName", TakeTop(form, SearchFieldHeight()), displayName_, nameOptions);
-    SkipTop(form, metrics.md);
-    ImRect actions = TakeTop(form, ButtonHeight(ButtonSize::Medium));
+    SkipTop(form, metrics.xl);
+    ImRect actions = TakeTop(form, actionsH);
     ButtonOptions addOptions;
     addOptions.variant = ButtonVariant::Primary;
     addOptions.leadingIcon = icons::Icon::Plus;
     const float addWidth = ButtonWidth("Add friend", addOptions);
     ImRect addBox = TakeRight(actions, addWidth);
-    actions.Max.x -= metrics.lg;
+    actions.Min.x -= metrics.xl;  // the row adds its own padding
     ToggleOptions compact; compact.compact = true;
     Toggle("##fakeFriendFavorite",
            ListRow(actions, "Favorite", "Show this entry as a favorite.", ToggleSize(compact).x),
@@ -242,7 +245,7 @@ void FakeFriendsPage::Draw(const ImRect& content, PageContext&) {
     }
 
     SkipTop(area, metrics.lg);
-    ImRect notice = TakeTop(area, std::round(76.0f * scale));
+    ImRect notice = TakeTop(area, std::round(52.0f * scale));
     Surface(notice, SurfaceLevel::Inset);
     notice = Inset(notice, metrics.xl, metrics.md);
     draw::TextIn(drawList, type::Role::Secondary, notice, colors.textSecondary,

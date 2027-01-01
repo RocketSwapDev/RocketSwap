@@ -15,6 +15,7 @@
 namespace rs::ui {
 
 struct SearchFieldOptions {
+    bool bare = false;  // no box of its own, for fields that head a panel
     const char* placeholder = "Search";
     bool showClearButton = true;
     bool disabled = false;

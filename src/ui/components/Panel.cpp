@@ -72,6 +72,7 @@ void SectionHeading(const ImRect& bounds, const char* title, const char* descrip
 }
 
 float ListRowHeight(const char* description, float textWidth) {
+    description = app::Tr(description);
     const theme::Metrics& m = theme::M();
     if (description == nullptr || *description == '\0') {
         return m.rowHeight;
@@ -83,6 +84,7 @@ float ListRowHeight(const char* description, float textWidth) {
 
 ImRect ListRow(const ImRect& bounds, const char* title, const char* description,
                float controlWidth, bool disabled, float controlHeight) {
+    title = app::Tr(title); description = app::Tr(description);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const theme::Palette& c = theme::C();
     const theme::Metrics& m = theme::M();

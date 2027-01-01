@@ -74,7 +74,8 @@ bool Tabs(const char* id, const ImRect& bounds, const std::vector<TabItem>& tabs
     const float gaps = gap * static_cast<float>(tabs.size() - 1);
     const float fit = std::clamp((box.GetWidth() - gaps) / totalWidth, 0.0f, 1.0f);
     const float baseline = box.Max.y - m.borderWidth;
-    draw::HDivider(dl, box.Min.x, box.Max.x, baseline, c.borderSubtle);
+    const bool pills = theme::Active().look().pillTabs;
+    if (!pills) draw::HDivider(dl, box.Min.x, box.Max.x, baseline, c.borderSubtle);
 
     ImGui::PushID(id);
 
@@ -92,7 +93,9 @@ bool Tabs(const char* id, const ImRect& bounds, const std::vector<TabItem>& tabs
         const bool isSelected = i == selected;
         const ImRect tile = Inset(tab, m.xxs, m.xxs, m.xxs, m.xs);
         draw::Rect(dl, tile, theme::WithAlpha(c.surfaceHover, state.hover), m.radiusSm);
-        if (isSelected && width > m.md * 2.0f)
+        if (isSelected && pills)
+            draw::Panel(dl, tile, c.surfaceActive, c.border, m.radiusSm);
+        else if (isSelected && width > m.md * 2.0f)
             draw::Rect(dl, ImRect(tab.Min.x + m.md, baseline - m.borderWidth,
                                   tab.Max.x - m.md, box.Max.y), c.accent);
         draw::FocusRing(dl, tile, m.radiusSm, state.focus);

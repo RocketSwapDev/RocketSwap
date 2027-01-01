@@ -563,7 +563,7 @@ void OverlaysPage::DrawWorkshopMenuTab(const ImRect& area, PageContext& context)
         return;
     }
 
-    ImRect column = PageColumn(area.GetWidth());
+    ImRect column = NestedColumn(area.GetWidth());
     const ImVec2 origin = column.Min;
     const float width = column.GetWidth();
     ImDrawList* dl = ImGui::GetWindowDrawList();

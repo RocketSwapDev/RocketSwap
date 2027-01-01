@@ -427,6 +427,9 @@ const char* PathData(Icon icon) {
                    "M12.9 3.35a.9.9 0 1 1-1.8 0 .9.9 0 0 1 1.8 0Z"
                    "M2 12.5v2.5M22 12.5v2.5"
                    "M9 12v2M15 12v2";
+        case Icon::UserGroup:
+            return "M8 13.38A4 4 0 1 1 16 13.38A4 4 0 1 1 8 13.38M6.34 20.69A6.49 6.49 0 0 1 17.66 20.69"
+                   "M8.83 8A3.04 3.04 0 1 0 6.34 11.45M1.37 13.93Q2.89 11.45 6.34 11.45M15.17 8A3.04 3.04 0 1 1 17.66 11.45M22.63 13.93Q21.11 11.45 17.66 11.45";
         case Icon::Gift:
             return "M4 8h16v4H4V8ZM5.5 12v8.5h13V12M12 8v12.5"
                    "M12 8C11 4.5 8.5 3 7.25 4.25C6 5.5 7.5 8 12 8M12 8C13 4.5 15.5 3 16.75 4.25C18 5.5 16.5 8 12 8";
@@ -641,6 +644,36 @@ const char* PathData(Icon icon) {
             return "M8.75 8.25V6.5A1.25 1.25 0 0 1 10 5.25h7.25A1.25 1.25 0 0 1 18.5 6.5v7.25A1.25 "
                    "1.25 0 0 1 17.25 15h-1.75M6.75 8.75h7.5A1.25 1.25 0 0 1 15.5 10v7.5a1.25 1.25 "
                    "0 0 1-1.25 1.25h-7.5A1.25 1.25 0 0 1 5.5 17.5V10a1.25 1.25 0 0 1 1.25-1.25Z";
+        case Icon::PanelLeft:
+            return "M6 4.5h12A2.5 2.5 0 0 1 20.5 7v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 "
+                   "0 0 1 6 4.5ZM9 4.5v15";
+        case Icon::Chat:
+            return "M5.5 5h13A1.75 1.75 0 0 1 20.25 6.75v8.5A1.75 1.75 0 0 1 18.5 17H11l-4.5 3.5V17h-1A1.75 1.75 0 0 1 "
+                   "3.75 15.25v-8.5A1.75 1.75 0 0 1 5.5 5Z";
+        case Icon::Camera:
+            return "M4.5 7.5h3l1.5-2.5h6l1.5 2.5h3A1.5 1.5 0 0 1 21 9v8.5a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 "
+                   "17.5V9a1.5 1.5 0 0 1 1.5-1.5ZM12 9.5a3.5 3.5 0 0 1 0 7a3.5 3.5 0 0 1 0-7Z";
+        case Icon::Speaker:
+            return "M4 9.5h3.5L12 5.5v13L7.5 14.5H4ZM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11";
+        case Icon::Wheel:
+            return "M12 3.5a8.5 8.5 0 0 1 0 17a8.5 8.5 0 0 1 0-17ZM12 9a3 3 0 0 1 0 6a3 3 0 0 1 0-6Z"
+                   "M12 3.5V9M12 15v5.5M3.5 12H9M15 12h5.5";
+        case Icon::Car:
+            return "M5 11l1.6-4.2A2 2 0 0 1 8.5 5.5h7a2 2 0 0 1 1.9 1.3L19 11M5 11h14a1.5 1.5 0 0 1 1.5 1.5V17h-17v-4.5A1.5 "
+                   "1.5 0 0 1 5 11ZM6 17v2M18 17v2M7 14h1.5M15.5 14H17";
+        case Icon::Flame:
+            return "M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.38-.5-2-1-3-1.07-2.14-.22-4.05 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5"
+                   "a7 7 0 0 1-14 0c0-1.15.43-2.29 1-3a2.5 2.5 0 0 0 2.5 2.5Z";
+        case Icon::CarSide:
+            return "M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5"
+                   "c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2M9 17h6"
+                   "M7 15a2 2 0 0 1 0 4a2 2 0 0 1 0-4ZM17 15a2 2 0 0 1 0 4a2 2 0 0 1 0-4Z";
+        case Icon::Rim:
+            return "M12 3a9 9 0 0 1 0 18a9 9 0 0 1 0-18ZM12 12V3M12 12l8.56-2.78M12 12l5.29 7.28M12 12l-5.29 7.28M12 12l-8.56-2.78";
+        case Icon::Headlight:
+            return "M13 5.5h-1.5a6.5 6.5 0 0 0 0 13H13ZM16.5 7.5h4M16.5 12h4M16.5 16.5h4";
+        case Icon::ExpandCorners: return "M13.5 5.5h5v5M18.5 5.5l-5 5M10.5 18.5h-5v-5M5.5 18.5l5-5";
+        case Icon::ShrinkCorners: return "M18.5 10.5h-5v-5M13.5 10.5l5-5M5.5 13.5h5v5M10.5 13.5l-5 5";
         case Icon::WindowClose: return "M6.75 6.75 17.25 17.25M17.25 6.75 6.75 17.25";
         case Icon::Clipboard:
             return "M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2"
@@ -729,6 +762,31 @@ void Draw(ImDrawList* drawList, Icon icon, const ImVec2& topLeft, float size, Im
         thickness = std::max(1.15f, sourceStroke * scale);
     }
 
+    if (icon == Icon::Tiles) {
+        const float side = 8.3f * scale;
+        for (int i = 0; i < 4; ++i) {
+            const ImVec2 corner(topLeft.x + ((i & 1) ? 13.1f : 2.6f) * scale,
+                                topLeft.y + ((i & 2) ? 13.1f : 2.6f) * scale);
+            drawList->AddRectFilled(corner, ImVec2(corner.x + side, corner.y + side), color, 2.2f * scale);
+        }
+        return;
+    }
+    if (icon == Icon::SoftGear) {
+        constexpr float kPi = 3.14159265358979f;
+        constexpr int kPoints = 96;
+        const ImVec2 center(topLeft.x + size * 0.5f, topLeft.y + size * 0.5f);
+        drawList->PathClear();
+        for (int i = 0; i < kPoints; ++i) {
+            const float angle = static_cast<float>(i) * 2.0f * kPi / kPoints;
+            // Distance from the nearest of the six notches shapes the lobes.
+            const float notch = std::remainder(angle, kPi / 3.0f) / 0.23f;
+            const float radius = (9.8f - 1.95f * std::exp(-notch * notch)) * scale;
+            drawList->PathLineTo(ImVec2(center.x + radius * std::sin(angle), center.y - radius * std::cos(angle)));
+        }
+        drawList->PathStroke(color, thickness, ImDrawFlags_Closed);
+        drawList->AddCircle(center, 3.6f * scale, color, 0, thickness);
+        return;
+    }
     if (icon == Icon::Launch) {
         // Crisp, optically centered play triangle with clean mitered vertices.
         const auto pt = [&](float px, float py) {

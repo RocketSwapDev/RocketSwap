@@ -54,12 +54,27 @@ std::filesystem::path WindowsFontsFolder() {
         ? std::filesystem::path(windows) / L"Fonts" : std::filesystem::path{};
 }
 
-FaceSet LoadFaces(const std::filesystem::path& bundled, const std::filesystem::path& system) {
+FaceSet LoadFaces(const std::filesystem::path& bundled, const std::filesystem::path& system,
+                  Family family = Family::Inter) {
     const auto face = [&](const char* portable, const char* fallback) {
         if (auto* font = LoadFace(bundled / portable, 1.0f)) return font;
         return system.empty() ? nullptr : LoadFace(system / fallback, 1.0f);
     };
     FaceSet faces;
+    if (family == Family::Geist) {
+        // Inter fills in the scripts and symbols Geist has no glyphs for, such as
+        // Greek player names. Without the Geist files, Inter takes over entirely.
+        const auto geist = [&](const char* file, const char* fallback) {
+            ImFont* font = LoadFace(bundled / file, 1.0f);
+            if (font) LoadFace(bundled / fallback, 1.0f, /*mergeMode=*/true);
+            return font;
+        };
+        faces.regular = geist("Geist-Regular.ttf", "Inter-Regular.ttf");
+        faces.medium = geist("Geist-Medium.ttf", "Inter-Medium.ttf");
+        faces.semibold = geist("Geist-SemiBold.ttf", "Inter-SemiBold.ttf");
+        faces.display = faces.medium;
+        if (faces.regular && faces.medium && faces.semibold) return faces;
+    }
     faces.regular = face("Inter-Regular.ttf", "segoeui.ttf");
     faces.medium = face("Inter-Medium.ttf", "segoeui.ttf");
     faces.semibold = face("Inter-SemiBold.ttf", "seguisb.ttf");
@@ -86,7 +101,7 @@ void Define(Role role, ImFont* font, float size, float tracking, float lineHeigh
 }  // namespace
 
 bool LoadFonts(const std::string& assetsDir, std::string* error,
-               const std::string& customFontPath) {
+               const std::string& customFontPath, Family family) {
     const std::filesystem::path fonts = std::filesystem::u8path(assetsDir) / "fonts";
     const std::filesystem::path system = WindowsFontsFolder();
     if (!customFontPath.empty()) {
@@ -105,7 +120,7 @@ bool LoadFonts(const std::string& assetsDir, std::string* error,
         }
         g_faces = FaceSet{customFace, customFace, customFace, customFace};
     } else {
-        g_faces = LoadFaces(fonts, system);
+        g_faces = LoadFaces(fonts, system, family);
     }
 
     if (g_faces.regular == nullptr) {
@@ -115,6 +130,7 @@ bool LoadFonts(const std::string& assetsDir, std::string* error,
         return false;
     }
 
+    g_styles.fill({});
     //      role                face                size  track  leading
     Define(Role::Display,       g_faces.display,    40.0f, -0.78f, 1.12f);
     Define(Role::PageTitle,     g_faces.display,    31.0f, -0.48f, 1.18f);
@@ -135,15 +151,30 @@ bool LoadFonts(const std::string& assetsDir, std::string* error,
     Define(Role::NavItem,       g_faces.medium,     13.0f,  0.00f, 1.20f);
     Define(Role::Badge,         g_faces.medium,     11.0f,  0.10f, 1.20f);
 
+    if (family == Family::Geist && customFontPath.empty()) {
+        // Geist reads best in lighter weights with tighter headings.
+        Define(Role::Display,       g_faces.display,    40.0f, -1.20f, 1.12f);
+        Define(Role::PageTitle,     g_faces.display,    27.0f, -0.75f, 1.20f);
+        Define(Role::Numeric,       g_faces.display,    24.0f, -0.70f, 1.15f);
+        Define(Role::NumericLarge,  g_faces.display,    36.0f, -1.10f, 1.10f);
+        Define(Role::SectionTitle,  g_faces.medium,     15.5f,  0.00f, 1.30f);
+        Define(Role::CardTitle,     g_faces.medium,     13.5f,  0.00f, 1.35f);
+        Define(Role::Caption,       g_faces.regular,    12.0f,  0.00f, 1.45f);
+        Define(Role::Button,        g_faces.medium,     13.0f,  0.00f, 1.20f);
+        Define(Role::NavItem,       g_faces.regular,    13.5f,  0.00f, 1.20f);
+        Define(Role::Badge,         g_faces.medium,     11.0f,  0.00f, 1.20f);
+        for (Style& style : g_styles) style.exactAdvance = true;
+    }
+
     return true;
 }
 
 bool ReloadFonts(const std::string& assetsDir, const std::string& customFontPath,
-                 std::string* error) {
+                 std::string* error, Family family) {
     ImFontAtlas* atlas = ImGui::GetIO().Fonts;
     if (atlas == nullptr) return false;
     atlas->Clear();
-    return LoadFonts(assetsDir, error, customFontPath);
+    return LoadFonts(assetsDir, error, customFontPath, family);
 }
 
 const Style& Get(Role role) {

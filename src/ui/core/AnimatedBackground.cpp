@@ -55,7 +55,7 @@ void DrawSnow(ImDrawList* dl, const ImRect& bounds, double time, float scale) {
             static_cast<float>(std::sin(time * 0.58 + i * 1.2)) * (5.0f + depth * 13.0f) * scale;
         const float y = static_cast<float>(std::fmod(time * speed + Hash(i * 13 + 31) * travel, travel));
         const ImVec2 center(bounds.Min.x + x, bounds.Min.y + y - margin);
-        const ImU32 color = theme::Hex(0xEDF4FF, 0.20f + depth * 0.36f);
+        const ImU32 color = theme::Hex(0xEDF4FF, 0.08f + depth * 0.18f);
         if (i % 4 == 0) {
             DrawSnowflake(dl, center, (2.8f + depth * 3.2f) * scale, color);
         } else {

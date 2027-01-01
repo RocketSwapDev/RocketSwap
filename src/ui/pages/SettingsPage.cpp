@@ -72,8 +72,8 @@ void CheckRow(ImRect row, const Check& check) {
     dl->AddCircleFilled(ImVec2(row.Min.x+m.xl,row.GetCenter().y),4.0f,
         check.good?c.success:check.warning?c.warning:c.error);
     ImRect text=row;text.Min.x+=m.xl*2;
-    draw::TextIn(dl,type::Role::BodyStrong,ImRect(text.Min.x,text.Min.y,text.Min.x+190.0f*theme::Active().scale(),text.Max.y),c.textPrimary,check.name,draw::Align::Left);
-    draw::TextIn(dl,type::Role::Secondary,ImRect(text.Min.x+200.0f*theme::Active().scale(),text.Min.y,text.Max.x-m.xl,text.Max.y),check.good?c.textSecondary:check.warning?c.warning:c.error,check.detail.c_str(),draw::Align::Left);
+    draw::TextIn(dl,type::Role::BodyStrong,ImRect(text.Min.x,text.Min.y,text.Min.x+190.0f*theme::Active().scale(),text.Max.y),c.textPrimary,app::Tr(check.name),draw::Align::Left);
+    draw::TextIn(dl,type::Role::Secondary,ImRect(text.Min.x+200.0f*theme::Active().scale(),text.Min.y,text.Max.x-m.xl,text.Max.y),check.good?c.textSecondary:check.warning?c.warning:c.error,app::Tr(check.detail.c_str()),draw::Align::Left);
 }
 
 std::wstring SaveZipDialog() { wchar_t file[32768]{};const unsigned int suffix=static_cast<unsigned int>((GetTickCount64()^(static_cast<ULONGLONG>(GetCurrentProcessId())<<11)^reinterpret_cast<ULONG_PTR>(file))%1000);swprintf_s(file,L"RocketSwap-%03u.zip",suffix);OPENFILENAMEW o{sizeof(o)};o.hwndOwner=GetActiveWindow();o.lpstrFile=file;o.nMaxFile=32768;o.lpstrFilter=L"RocketSwap preset (*.zip)\0*.zip\0\0";o.lpstrDefExt=L"zip";o.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;return GetSaveFileNameW(&o)?file:L""; }
@@ -103,6 +103,11 @@ bool ValidGameFolder(const std::filesystem::path& folder){return !backend::Norma
 bool SaveGameFolder(const std::filesystem::path& folder){const auto game=backend::NormalizeGameInstallRoot(folder);if(game.empty())return false;std::error_code ec;std::filesystem::create_directories(DataRoot(),ec);std::ofstream out(DataRoot()/L"game-path.txt",std::ios::binary|std::ios::trunc);const auto path=game.u8string();out.write(reinterpret_cast<const char*>(path.data()),static_cast<std::streamsize>(path.size()));return static_cast<bool>(out);}
 
 // Reserves a settings panel of the given row heights and paints the surface.
+std::vector<std::string> Translated(std::vector<std::string> labels) {
+    for (auto& label : labels) label = app::Tr(label.c_str());
+    return labels;
+}
+
 ImRect BeginSettingsPanel(ImRect& area, float contentHeight) {
     const theme::Metrics& m = theme::M();
     const ImRect panel = TakeTop(area, contentHeight + m.md * 2.0f);
@@ -153,13 +158,13 @@ void DrawPerformance(ImRect& area, PageContext& context) {
     const auto sample = fps.Comparison();
     char summary[256]{};
     if (sample.slot)
-        std::snprintf(summary, sizeof(summary), "Return to Rocket League. %d seconds of gameplay remaining, including warm-up. If stuck, check the FPS overlay.", int(std::ceil((30000.0 - sample.elapsed) / 1000.0)));
+        std::snprintf(summary, sizeof(summary), app::Tr("Return to Rocket League. %d seconds of gameplay remaining, including warm-up. If stuck, check the FPS overlay."), int(std::ceil((30000.0 - sample.elapsed) / 1000.0)));
     else if (sample.after)
-        std::snprintf(summary, sizeof(summary), "Before %.1f FPS    /    After %.1f FPS    /    Change %+.1f%%", sample.before, sample.after, (sample.after / sample.before - 1) * 100);
+        std::snprintf(summary, sizeof(summary), app::Tr("Before %.1f FPS    /    After %.1f FPS    /    Change %+.1f%%"), sample.before, sample.after, (sample.after / sample.before - 1) * 100);
     else if (sample.before)
-        std::snprintf(summary, sizeof(summary), "Baseline %.1f FPS. Apply your changes with the game closed, then repeat the same scene.", sample.before);
+        std::snprintf(summary, sizeof(summary), app::Tr("Baseline %.1f FPS. Apply your changes with the game closed, then repeat the same scene."), sample.before);
     else
-        std::snprintf(summary, sizeof(summary), "In Free Play, start a test and return to the game. Compare the same 30 seconds after a 5-second warm-up. Keep RocketSwap open.");
+        std::snprintf(summary, sizeof(summary), "%s", app::Tr("In Free Play, start a test and return to the game. Compare the same 30 seconds after a 5-second warm-up. Keep RocketSwap open."));
     heading("Compare FPS", summary);
     auto tests = BeginSettingsPanel(area, m.rowHeight * (sample.slot ? 2 : 3));
     bool enabled = fps.enabled() || sample.slot != 0;
@@ -185,7 +190,7 @@ void DrawPerformance(ImRect& area, PageContext& context) {
     const bool blocked = running || sample.slot != 0;
     heading("Rocket League graphics", running ? "Close Rocket League to apply or restore settings." :
         "Try Competitive at 85% render scale. Lower scales soften the image. Dynamic lighting stays unchanged for underglow.");
-    static const std::vector<std::string> names{"Custom", "Potato", "Competitive", "Balanced", "Ultra"};
+    const std::vector<std::string> names = Translated({"Custom", "Potato", "Competitive", "Balanced", "Ultra"});
     auto actions = BeginSettingsPanel(area, m.rowHeight * 4);
     if (Dropdown("##graphicsPreset", row(actions, "Preset", control, DropdownHeight()), names, preset) && preset)
         config.Select(graphics::Preset(preset));
@@ -221,7 +226,7 @@ void DrawPerformance(ImRect& area, PageContext& context) {
         int selected = it == list.end() ? -1 : static_cast<int>(it - list.begin());
         DropdownOptions opt;
         opt.placeholder = value.c_str();
-        if (Dropdown(titles[i], row(options, titles[i], control, DropdownHeight()), choices[i], selected, opt)) {
+        if (Dropdown(titles[i], row(options, titles[i], control, DropdownHeight()), Translated(choices[i]), selected, opt)) {
             value = std::to_string(list[selected]) + (i ? "" : ".000000");
             preset = 0;
         }
@@ -1107,7 +1112,7 @@ void DrawBrandingTiles(ImRect& area, float width, float innerW, app::BrandingSea
         const char* subtitle;
         uint32_t rgb;
     };
-    const std::string lobbySubtitle = std::string("Intro branding + ") + text.arena;
+    const std::string lobbySubtitle = std::string(app::Tr("Intro branding + ")) + text.arena;
     const Option options[] = {
         {app::BrandingMode::Off, "##brandingOff", "Off",
          "Standard logos, start screen & lobby", 0x94A3B8u},
@@ -1165,10 +1170,10 @@ void DrawBrandingTiles(ImRect& area, float width, float innerW, app::BrandingSea
         const float textY = std::round(inner.GetCenter().y - (titleH + subH + m.xxs) * 0.5f);
         draw::TextIn(dl, selected ? type::Role::BodyStrong : type::Role::Body,
                      ImRect(inner.Min.x, textY, inner.Max.x, textY + titleH),
-                     selected ? c.textPrimary : c.textSecondary, opt.title, draw::Align::Left);
+                     selected ? c.textPrimary : c.textSecondary, app::Tr(opt.title), draw::Align::Left);
         draw::TextIn(dl, type::Role::Caption,
                      ImRect(inner.Min.x, textY + titleH + m.xxs, inner.Max.x, textY + titleH + m.xxs + subH),
-                     c.textTertiary, opt.subtitle, draw::Align::Left);
+                     c.textTertiary, app::Tr(opt.subtitle), draw::Align::Left);
     }
     ImGui::PopID();
 }
@@ -1185,8 +1190,8 @@ void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {
     const auto& accents = theme::AccentOptions();
 
     const char* themeDesc = "Choose the accent color used across navigation, highlights, and controls.";
-    SectionHeading(TakeTop(area, SectionHeadingHeight("Theme", themeDesc, width) + m.md),
-                   "Theme", themeDesc);
+    SectionHeading(TakeTop(area, SectionHeadingHeight("Accent color", themeDesc, width) + m.md),
+                   "Accent color", themeDesc);
 
     const float innerW = width - m.xl * 2.0f;
     const auto grid = ComputeGrid(innerW, 180.0f * scale, m.md, 2, 4);
@@ -1236,7 +1241,7 @@ void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {
             inner.Max.x -= m.xs;
         }
         draw::TextIn(dl, selected ? type::Role::BodyStrong : type::Role::Body,
-                     inner, selected ? c.textPrimary : c.textSecondary, option.label);
+                     inner, selected ? c.textPrimary : c.textSecondary, app::Tr(option.label));
     }
 
     SkipTop(area, m.x3l);
@@ -1244,7 +1249,7 @@ void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {
     SectionHeading(TakeTop(area, SectionHeadingHeight("Background", bgDesc, width) + m.md),
                    "Background", bgDesc);
     ImRect panel = BeginSettingsPanel(area, m.rowHeight);
-    const auto& choices = AnimatedBackgroundNames();
+    const auto choices = Translated(AnimatedBackgroundNames());
     DropdownOptions options;
     options.maxMenuHeight = std::round(300.0f * scale);
     Dropdown("##animatedBackground",
@@ -1256,7 +1261,7 @@ void SettingsPage::DrawBackgrounds(ImRect& area, PageContext& context) {
     SectionHeading(TakeTop(area, SectionHeadingHeight("Font", fontDesc, width) + m.md),
                    "Font", fontDesc);
     auto& customFont = context.state->preferences.customFontPath;
-    std::string fontLabel = "Default (Inter)";
+    std::string fontLabel = app::Tr("Default (Geist)");
     if (!customFont.empty()) {
         const auto name = std::filesystem::u8path(customFont).filename().u8string();
         if (!name.empty()) fontLabel.assign(reinterpret_cast<const char*>(name.c_str()));
