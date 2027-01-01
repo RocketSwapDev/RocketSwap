@@ -959,6 +959,11 @@ def sha256_bytes(data: bytes) -> str:
 
 
 def read_file_range(file_path: Path, offset: int, size: int) -> bytes:
+    if offset < 0 or size < 0:
+        raise ValueError(
+            f"Invalid file range (offset={offset}, size={size}) for {file_path.name}. "
+            "Verify game files in Epic or Steam and retry. [RS-P05]"
+        )
     with file_path.open("rb") as fh:
         fh.seek(offset)
         data = fh.read(size)

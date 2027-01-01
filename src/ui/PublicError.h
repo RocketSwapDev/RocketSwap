@@ -79,6 +79,10 @@ inline std::string PublicError(const std::string& input) {
             return "Underglow, wheel camber and the added lobby backgrounds were skipped for this launch because a game file is damaged or is a version RocketSwap does not support. No game files were changed and other features still work. Verify game files in your launcher, then launch again. [RS-P05]";
         if(lower.find("skipped because")!=std::string::npos)
             return "Underglow or wheel camber was skipped because a game file is a version RocketSwap does not support. No game files were changed and other features still work. Verify game files in your launcher, then retry. [RS-P05]";
+        // A damaged game file can stop any feature, so this is not a camber notice.
+        if(lower.find("verify game files in epic or steam")!=std::string::npos ||
+           lower.find("a rocket league game file is damaged")!=std::string::npos)
+            return "A Rocket League game file is damaged or was changed. Verify game files in your launcher, then retry. [RS-P05]";
         return "Wheel camber skipped cars whose game files RocketSwap does not support yet. Other cars and features still work. [RS-P05]";
     }
     if(lower.find("[rs-p04]")!=std::string::npos)return "Profile Pictures and Instant Suite do not support this game version yet, so no game files were changed. Verify game files in your launcher and retry; if it repeats, turn off Profile Pictures and Instant Suite to launch. [RS-P04]";

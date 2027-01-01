@@ -96,6 +96,20 @@ int main() {
         cars.find("cars whose game files") == std::string::npos || file.find("Verify game files") == std::string::npos ||
         cars.find("body_berry") != std::string::npos || file.find("TAGame") != std::string::npos)
         throw std::runtime_error("Underglow/camber RS-P05 message mapped incorrectly");
+    // A damaged game file stops the action, so it must not read like the
+    // wheel camber notice, which says everything else still works.
+    for (const std::string raw : {
+            "Invalid package read length (-5); the game package may be damaged. Verify game files in Epic or Steam and retry. [RS-P05]",
+            "Invalid package encrypted header bounds (name_offset=-1, total_header_size=2, garbage_size=3). Verify game files in Epic or Steam and retry. [RS-P05]",
+            "Invalid package header size (-5) in TAGame.upk. Verify game files in Epic or Steam and retry. [RS-P05]",
+            "Invalid file range (offset=-1, size=4) for Textures.tfc. Verify game files in Epic or Steam and retry. [RS-P05]"}) {
+        const auto damaged = rs::ui::PublicError(raw);
+        if (damaged.find("game file is damaged") == std::string::npos || damaged.find("Verify game files") == std::string::npos ||
+            damaged.find("[RS-P05]") == std::string::npos || damaged.find("still work") != std::string::npos ||
+            damaged.find("TAGame") != std::string::npos || damaged.find("Textures") != std::string::npos ||
+            rs::ui::PublicError(damaged) != damaged)
+            throw std::runtime_error("Damaged game file RS-P05 message mapped incorrectly: " + damaged);
+    }
     // Issue 128: Credits are left out with a warning, in their own words, and
     // the helper's reason stays in the technical part.
     const auto credits = rs::backend::ReadSkippedFeature("Appearance was not prepared.\nCredits were skipped because the game file "
