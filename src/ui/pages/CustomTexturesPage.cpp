@@ -2,6 +2,7 @@
 #include "app/Localization.h"
 #include "backend/CatalogPaintability.h"
 #include "backend/DecalStudio.h"
+#include "backend/EngineStyle.h"
 #include "backend/LoadoutBody.h"
 #include "backend/NativeUnderglow.h"
 #include <sstream>
@@ -780,6 +781,10 @@ std::pair<bool, std::string> ImportPack(int category,
 
 std::pair<bool, std::string> RunBackend(const std::filesystem::path& executable,
                                         const std::filesystem::path& config) {
+  // UE6 Style lies on top of Startup.upk until the last game session is undone.
+  const auto style = backend::RestoreEngineStyle(
+      executable.parent_path().parent_path().parent_path());
+  if (!style.first) return style;
   std::string text;
   const auto run = RunBackendOutput(executable, config, text);
   if (text.empty())

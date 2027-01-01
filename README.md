@@ -105,6 +105,7 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
       ✅ <b>Custom Quick Chats</b> — keyboard &amp; controller binds<br>
       ✅ <b>Custom Sounds</b> — goal, crossbar &amp; flip reset MP3s<br>
       🔬 <b>Match Map</b> — play matches on your chosen arena<br>
+      🔬 <b>UE6 Style</b> — tall 3D grass &amp; film colors inspired by Unreal Engine 6<br>
       🔬 <b>Invite by Epic ID</b> · <b>Auto GG</b> · <b>Hide Demo Smoke &amp; BOOM! Text</b>
     </td>
   </tr>

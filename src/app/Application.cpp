@@ -5,6 +5,7 @@
 #include "backend/ArenaColors.h"
 #include "backend/LaunchSupport.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
@@ -324,6 +325,10 @@ bool RevertRocketSwapGameMods(backend::ServiceHub hub, const std::filesystem::pa
     if (game.running) return false;
     if (game.installPath.empty()) return true;
     bool ok = true;
+
+    // Applied last on the arenas and Startup.upk, so it is undone first.
+    const auto engineStyle = backend::RestoreEngineStyle(assets);
+    if (!engineStyle.first) { ok = false; ui::LogError("UE6 Style", engineStyle.second); }
 
     if (!ui::CustomTexturesPage::RestoreSessionTextures(assets, game.installPath)) {
         ok = false;

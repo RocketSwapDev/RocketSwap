@@ -44,6 +44,7 @@ const char* PageTitle(PageId page) {
         case PageId::Updates: return Tr("Updates");
         case PageId::Donations: return Tr("Donate");
         case PageId::Crates: return Tr("Crates");
+        case PageId::UnrealEngine: return Tr("Unreal Engine");
         case PageId::Launch: return Tr("Launch");
         case PageId::Settings: return Tr("Settings");
         default: return "RocketSwap";
@@ -94,6 +95,8 @@ const char* PageDescription(PageId page) {
             return "Check your installed version and review available RocketSwap releases.";
         case PageId::Crates:
             return "Win free titles for Rocket League with daily keys and event crates.";
+        case PageId::UnrealEngine:
+            return "Switch between the normal look and the experimental UE6 Style.";
         case PageId::Launch:
             return Tr("Pick a platform and start Rocket League with your configuration.");
         case PageId::Settings:

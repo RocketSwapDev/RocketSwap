@@ -132,7 +132,7 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
         if (entry.group != nullptr) fixedSpace += groupHeight;
     const float gaps = m.xxs * static_cast<float>(entries.size());
     const float rowHeight = std::min(m.navItemHeight,
-        std::max(std::round(27.0f * scale),
+        std::max(std::round(26.0f * scale),
                  std::floor((area.GetHeight() - fixedSpace - gaps) /
                             static_cast<float>(entries.size()))));
 

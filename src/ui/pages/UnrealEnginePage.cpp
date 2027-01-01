@@ -1,0 +1,202 @@
+#include "ui/pages/UnrealEnginePage.h"
+
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "ui/components/Button.h"
+#include "ui/components/Dropdown.h"
+#include "ui/components/GraphicsPanel.h"
+#include "ui/components/PageHeader.h"
+#include "ui/components/Panel.h"
+#include "ui/components/StatusBadge.h"
+#include "ui/components/Toast.h"
+#include "ui/components/Toggle.h"
+#include "ui/core/Draw.h"
+#include "ui/core/Layout.h"
+#include "ui/core/ScrollArea.h"
+#include "ui/core/Widget.h"
+#include "ui/theme/Icons.h"
+#include "ui/theme/Theme.h"
+#include "ui/theme/Typography.h"
+
+namespace rs::ui {
+namespace {
+
+struct Engine { const char* name; const char* badge; const char* detail; };
+constexpr Engine kEngines[] = {
+    {"Unreal Engine 3", "Default", "The normal Rocket League look. Nothing changes in your game."},
+    {"UE6 Style", "Experimental", "Tall 3D grass, film colors and deeper shadows, inspired by Unreal Engine 6."},
+};
+
+float EngineCardHeight(float width, const Engine& engine) {
+    const auto& m = theme::M();
+    return m.xl * 2.0f + std::max(type::LineHeight(type::Role::SectionTitle), BadgeHeight()) + m.sm +
+           draw::TextWrappedHeight(type::Role::Body, width - m.xl * 2.0f, engine.detail);
+}
+
+bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool selected) {
+    const auto& c = theme::C();
+    const auto& m = theme::M();
+    const Interaction state = Interactive(id, Snap(bounds));
+    if (!state.visible) return false;
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    draw::Rect(dl, state.bounds, selected ? c.accentSubtle : theme::Mix(c.surface, c.surfaceHover, state.hover), m.radiusLg);
+    draw::RectOutline(dl, state.bounds, selected ? c.accent : theme::Mix(c.border, c.borderStrong, state.hover), m.radiusLg,
+                      selected ? m.borderWidth * 1.6f : m.borderWidth);
+    draw::FocusRing(dl, state.bounds, m.radiusLg, state.focus);
+    ImRect inner = Inset(state.bounds, m.xl);
+    ImRect title = TakeTop(inner, std::max(type::LineHeight(type::Role::SectionTitle), BadgeHeight()));
+    draw::TextIn(dl, type::Role::SectionTitle, title, c.textPrimary, engine.name, draw::Align::Left);
+    BadgeOptions badge;
+    badge.tone = &engine == &kEngines[0] ? BadgeTone::Neutral : BadgeTone::Warning;
+    StatusBadge(ImVec2(title.Min.x + draw::TextSize(type::Role::SectionTitle, engine.name).x + m.lg,
+                       title.GetCenter().y - BadgeHeight(badge) * 0.5f),
+                engine.badge, badge);
+    SkipTop(inner, m.sm);
+    draw::TextWrapped(dl, type::Role::Body, inner.Min, inner.GetWidth(), c.textSecondary, engine.detail);
+    return state.pressed;
+}
+
+}  // namespace
+
+void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
+    const auto& m = theme::M();
+    const float scale = theme::Active().scale();
+    // Read the saved choice when the page opens; the launch prompt can change it too.
+    const int frame = ImGui::GetFrameCount();
+    if (frame - lastFrame_ > 1) settings_ = backend::LoadEngineStyle();
+    lastFrame_ = frame;
+
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##unrealEngineScroll", content.GetSize())) {
+        EndScrollArea();
+        return;
+    }
+    ImRect area = PageColumn(content.GetWidth(), 1040.0f * scale);
+    const float width = area.GetWidth();
+    const char* intro = "Choose how Rocket League looks. Your choice applies the next time you launch.";
+    PageHeader(TakeTop(area, PageHeaderHeight(intro, width)), "Unreal Engine", intro);
+    SkipTop(area, m.xl);
+
+    const auto save = [&](const backend::EngineStyleSettings& before) {
+        std::string error;
+        if (backend::SaveEngineStyle(settings_, error)) return true;
+        settings_ = before;
+        PushToast(ToastTone::Error, "Unreal Engine", error);
+        return false;
+    };
+
+    // --- engine ---------------------------------------------------------
+    {
+        const int columns = width >= 620.0f * scale ? 2 : 1;
+        const float gap = m.md;
+        const float cardWidth = (width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
+        float cardHeight = 0.0f;
+        for (const auto& engine : kEngines) cardHeight = std::max(cardHeight, EngineCardHeight(cardWidth, engine));
+        cardHeight = std::ceil(cardHeight);
+        const int rows = columns == 2 ? 1 : 2;
+        const ImRect grid = TakeTop(area, cardHeight * static_cast<float>(rows) + gap * static_cast<float>(rows - 1));
+        for (int i = 0; i < 2; ++i) {
+            const float x = grid.Min.x + static_cast<float>(i % columns) * (cardWidth + gap);
+            const float y = grid.Min.y + static_cast<float>(i / columns) * (cardHeight + gap);
+            const bool selected = settings_.enabled == (i == 1);
+            if (EngineCard(i ? "##engineUe6" : "##engineUe3", ImRect(x, y, x + cardWidth, y + cardHeight), kEngines[i], selected) && !selected) {
+                const auto before = settings_;
+                settings_.enabled = i == 1;
+                if (save(before))
+                    PushToast(ToastTone::Success, kEngines[i].name,
+                              i ? "Turned on for your next launch. The first launch takes a bit longer."
+                                : "Your next launch uses the normal look.");
+            }
+        }
+    }
+    SkipTop(area, m.x3l);
+
+    // --- style options --------------------------------------------------
+    if (settings_.enabled) {
+        const char* note = "Rocket League still runs on Unreal Engine 3. This only changes how it looks on your PC, and it can lower "
+                           "your FPS. A few arenas keep their normal grass or colors.";
+        SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Style options", note, width) + m.md), "UE6 Style options", note);
+        struct Row { const char* title; const char* detail; };
+        static constexpr Row rows[] = {
+            {"Tall 3D grass", "Only shows when Detail mode is High in the graphics settings below."},
+            {"Grass height", "Extra tall grass can hide part of low cars."},
+            {"Film colors", "More contrast, deeper shadows and a softer glow."},
+            {"Offer max graphics before launching", "Asks once per launch while your graphics aren't maxed out."},
+        };
+        static const std::vector<std::string> heights{"Medium", "Tall", "Extra tall"};
+        static constexpr int units[] = {14, 20, 30};
+        const float dropdownWidth = std::min(190.0f * scale, width * 0.42f);
+        float total = 0.0f;
+        for (const auto& row : rows) total += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
+        ImRect panel = TakeTop(area, total + m.md * 2.0f);
+        Surface(panel);
+        panel = Inset(panel, 0.0f, m.md);
+        const auto before = settings_;
+        bool changed = false;
+        for (int i = 0; i < 4; ++i) {
+            const bool dropdown = i == 1;
+            const bool disabled = dropdown && !settings_.grass;
+            const ImRect bounds = TakeTop(panel, ListRowHeight(rows[i].detail, width - dropdownWidth - m.xl * 3.0f));
+            if (i < 3) RowDivider(ImRect(bounds.Min.x, bounds.Max.y, bounds.Max.x, bounds.Max.y + 1.0f), m.xl);
+            const ImRect control = ListRow(bounds, rows[i].title, rows[i].detail, dropdown ? dropdownWidth : ToggleSize().x,
+                                           disabled, dropdown ? DropdownHeight() : ToggleSize().y);
+            if (dropdown) {
+                int selected = 0;
+                for (int option = 1; option < 3; ++option)
+                    if (std::abs(settings_.height - units[option]) < std::abs(settings_.height - units[selected])) selected = option;
+                DropdownOptions options;
+                options.disabled = disabled;
+                if (Dropdown("##grassHeight", control, heights, selected, options)) {
+                    settings_.height = units[selected];
+                    changed = true;
+                }
+            } else {
+                bool& value = i == 0 ? settings_.grass : i == 2 ? settings_.colors : settings_.askGraphics;
+                changed |= Toggle(rows[i].title, control, value);
+            }
+        }
+        if (changed) save(before);
+        SkipTop(area, m.x3l);
+
+        // --- maxed or not ------------------------------------------------
+        const auto level = CurrentGraphicsLevel();
+        if (level != GraphicsLevel::Unknown) {
+            context.services.game->Refresh();
+            const bool running = context.services.game->Status().running;
+            const bool maxed = level == GraphicsLevel::Max;
+            const char* title = maxed ? "Your graphics are maxed out" : "Your graphics aren't maxed out";
+            const char* detail = maxed ? "UE6 Style can show everything."
+                                 : running ? "Close Rocket League first, then max them out here."
+                                           : "Sets every option below to its highest. Your original settings are backed up first.";
+            ButtonOptions button;
+            button.variant = ButtonVariant::Primary;
+            button.size = ButtonSize::Medium;
+            button.disabled = maxed || running;
+            const char* label = maxed ? "Maxed out" : "Max out graphics";
+            const float buttonWidth = ButtonWidth(label, button);
+            const float rowHeight = std::max(ListRowHeight(detail, width - buttonWidth - m.xl * 3.0f), ButtonHeight(button.size) + m.md * 2.0f);
+            ImRect card = TakeTop(area, rowHeight + m.md * 2.0f);
+            Surface(card);
+            card = Inset(card, 0.0f, m.md);
+            if (Button("##maxGraphics", ListRow(card, title, detail, buttonWidth, false, ButtonHeight(button.size)), label, button)) {
+                std::string error;
+                if (MaxOutGraphics(running, error))
+                    PushToast(ToastTone::Success, "Graphics maxed out", "Use Restore below to go back to your original settings.");
+                else
+                    PushToast(ToastTone::Error, "Could not apply graphics", error);
+            }
+            SkipTop(area, m.x3l);
+        }
+    }
+
+    DrawGraphicsPanel(area, context, settings_.enabled && settings_.grass
+        ? "Ultra looks best. The lower presets give more FPS, but they hide the tall grass."
+        : "Ultra looks best. The lower presets give more FPS.");
+    SkipTop(area, PageBottomPadding());
+    ReserveTo(area.Min.y);
+    EndScrollArea();
+}
+}  // namespace rs::ui

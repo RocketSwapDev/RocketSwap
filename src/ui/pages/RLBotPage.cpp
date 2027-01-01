@@ -2,6 +2,7 @@
 
 #include "app/platform/TextureStore.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
@@ -290,6 +291,7 @@ std::pair<bool, std::string> PrepareCosmeticsForRLBot(const backend::ServiceHub&
     const auto gameRoot = std::filesystem::u8path(game.installPath);
     auto rollback = [&] {
         hub.titles->StopPreparedProxy();
+        backend::RestoreEngineStyle(assets);
         hub.swaps->RestoreSessionFiles();
         backend::RestoreAerialTrainer(assets);
         backend::RestoreCustomCars(assets);
@@ -301,6 +303,7 @@ std::pair<bool, std::string> PrepareCosmeticsForRLBot(const backend::ServiceHub&
         backend::RestoreRuntimeSession();
     };
 
+    if (auto r = backend::RestoreEngineStyle(assets); !r.first) { rollback(); return r; }
     if (!hub.swaps->RestoreSessionFiles()) { rollback(); return {false, hub.swaps->LastError()}; }
     if (auto r = backend::RestoreAerialTrainer(assets); !r.first) { rollback(); return r; }
     if (auto r = backend::RestoreCustomCars(assets); !r.first) { rollback(); return r; }

@@ -40,6 +40,12 @@ int wmain(int argc, wchar_t** argv) {
         config.Load(path);
         config.Save(true, false);
         Check(Read(path) == fixture + "\r\nKeep=1");
+        // Max = Ultra; motion blur and VSync are the player's own choice.
+        Values low{}; low.fill("False"); low[9] = "100.000000"; low[10] = "0"; low[11] = "1"; low[12] = "4";
+        Check(!Maxed(low) && !Maxed(Preset(3)) && Maxed(Preset(kMaxPreset)));
+        auto own = Preset(kMaxPreset); own[1] = "True"; own[8] = "True"; own[12] = "1";
+        Check(!Maxed(own)); own[12] = "16"; Check(Maxed(own));
+        own[10] = "1"; Check(!Maxed(own)); own[10].clear(); own[13].clear(); Check(Maxed(own));
         fs::remove(config.Backup());
         if (argc == 2) {
             const auto original = Read(argv[1]);

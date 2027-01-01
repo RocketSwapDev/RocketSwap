@@ -14,6 +14,7 @@
 #include "backend/MenuCustomization.h"
 #include "backend/NativeAvatar.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
@@ -3655,6 +3656,9 @@ public:
             lastError_ = "Rocket League's game folder was not found. Select its folder in Settings before launching. [RS-F02]";
             return false;
         }
+        // UE6 Style is applied on top of everything else, so undo it first.
+        const auto styleRecovery = RestoreEngineStyle(ExecutableFolder() / L"assets");
+        if (!styleRecovery.first) { lastError_ = styleRecovery.second; return false; }
         const auto inventoryRecovery = RestoreNativeInventory(ExecutableFolder() / L"assets");
         if (!inventoryRecovery.first) { lastError_ = inventoryRecovery.second; return false; }
         const auto pingRecovery = RestoreNativePing(ExecutableFolder() / L"assets");
@@ -3755,6 +3759,22 @@ public:
         if (!nativeInventory.first) { lastError_ = nativeInventory.second; rollbackNameProxy(); return false; }
         if (!nativePing.first) { lastError_ = nativePing.second; rollbackNameProxy(); return false; }
         if (!nativeAvatar.first) { lastError_ = nativeAvatar.second; rollbackNameProxy(); return false; }
+
+        // Last layer on the arenas and Startup.upk. It only changes the look, so
+        // a failure is reported and the game still starts.
+        bool rollbackStyle = true;
+        struct StyleGuard {
+            bool& rollback;
+            ~StyleGuard() { if (rollback) RestoreEngineStyle(ExecutableFolder() / L"assets"); }
+        } styleGuard{rollbackStyle};
+        if (LoadEngineStyle().enabled)
+            rs::ui::LogInfo("UE6 Style", "Preparing the arenas. The first launch takes a bit longer.");
+        const auto style = PrepareEngineStyle(launchRoot, assetsRoot);
+        if (!style.first || style.second.rfind("UE6 Style was not prepared", 0) == 0)
+            rs::ui::LogWarningDetailed("UE6 Style",
+                "UE6 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);
+        else if (!style.second.empty())
+            rs::ui::LogInfo("UE6 Style", style.second);
 
         // Arm the shared launch-scoped Epic display proxy when Name Spoofing or
         // Fake Friends has an active rule. The helper reads per-user config
@@ -3974,6 +3994,7 @@ public:
         rollbackIntroBranding = false;
         rollbackMenuTicker = false;
         rankGuard.rollback = false;
+        rollbackStyle = false;
         rollbackAvatar = false;
         rollbackPing = false;
         rollbackInventory = false;
@@ -3982,6 +4003,7 @@ public:
     bool RestoreIntroBranding() override { return RestoreIntroLogoFiles(lastError_); }
     bool RestoreMenuAdvertisement() override {
         lastError_.clear();
+        const auto style = RestoreEngineStyle(ExecutableFolder() / L"assets");
         const auto inventory = RestoreNativeInventory(ExecutableFolder() / L"assets");
         if (!inventory.first) { lastError_ = inventory.second; return false; }
         const auto ping = RestoreNativePing(ExecutableFolder() / L"assets");
@@ -3990,7 +4012,8 @@ public:
         if (!underglow.first) { lastError_ = underglow.second; return false; }
         const auto avatar = RestoreNativeAvatar(ExecutableFolder() / L"assets");
         if (!avatar.first) { lastError_ = avatar.second; return false; }
-        bool ok = true;
+        bool ok = style.first;
+        if (!ok) lastError_ = style.second;
         for (const auto& root : {EpicRocketLeagueRoot(), SteamRocketLeagueRoot(), ManualRocketLeagueRoot()}) {
             std::string detail;
             if (!RestoreMenuAdvertisementFile(root, detail)) {

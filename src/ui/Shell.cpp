@@ -41,6 +41,7 @@
 #include "ui/pages/TrackerPage.h"
 #include "ui/pages/UpdatesPage.h"
 #include "ui/pages/CratesPage.h"
+#include "ui/pages/UnrealEnginePage.h"
 #include "ui/pages/DonationsPage.h"
 #include "ui/pages/WorkshopMapsPage.h"
 #include "ui/theme/Theme.h"
@@ -108,6 +109,7 @@ void Shell::Initialize(const backend::ServiceHub& services, app::AppState* state
     pages_[static_cast<size_t>(PageId::Updates)] = std::make_unique<UpdatesPage>();
     pages_[static_cast<size_t>(PageId::Donations)] = std::make_unique<DonationsPage>();
     pages_[static_cast<size_t>(PageId::Crates)] = std::make_unique<CratesPage>();
+    pages_[static_cast<size_t>(PageId::UnrealEngine)] = std::make_unique<UnrealEnginePage>();
     pages_[static_cast<size_t>(PageId::Launch)] = std::make_unique<LaunchPage>();
     pages_[static_cast<size_t>(PageId::Settings)] = std::make_unique<SettingsPage>();
 }

@@ -73,6 +73,8 @@ inline std::vector<Feature> FindFeatures(const std::string& query) {
         {Overlays, "Input overlay", "controller keyboard gamepad", 1},
         {Overlays, "Interface", "scale display scoreboard key button", 2},
         {Overlays, "Workshop menu", "in game maps hotkey", 3},
+        {UnrealEngine, "UE6 Style", "ue6 unreal engine 6 graphics tall 3d grass film colors shaders"},
+        {UnrealEngine, "Max graphics", "ultra quality detail mode shadows bloom"},
         {Settings, "Rocket League folder", "general game setup path location", 0},
         {Settings, "Launch with JoyToKey", "controller", 0},
         {Settings, "Repair RocketSwap", "maintenance full repair", 0},

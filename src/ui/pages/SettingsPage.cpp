@@ -1,5 +1,4 @@
 #include "ui/pages/SettingsPage.h"
-#include "backend/GraphicsSettings.h"
 #include "app/GameFpsOverlay.h"
 
 #include <algorithm>
@@ -28,6 +27,7 @@
 
 #include "ui/components/Button.h"
 #include "ui/components/Dropdown.h"
+#include "ui/components/GraphicsPanel.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Modal.h"
 #include "ui/components/Panel.h"
@@ -111,14 +111,8 @@ ImRect BeginSettingsPanel(ImRect& area, float contentHeight) {
 }
 
 void DrawPerformance(ImRect& area, PageContext& context) {
-    static graphics::Config config;
-    static int preset = 0;
-    static bool attempted = false;
-    static bool hasBackup = false;
-    static std::string error;
     const auto& m = theme::M();
     const auto width = area.GetWidth();
-    const float control = (std::min)(210.f * theme::Active().scale(), width * .42f);
     auto heading = [&](const char* title, const char* text) {
         SectionHeading(TakeTop(area, SectionHeadingHeight(title, text, width) + m.md), title, text);
     };
@@ -134,21 +128,6 @@ void DrawPerformance(ImRect& area, PageContext& context) {
         options.variant = primary ? ButtonVariant::Primary : ButtonVariant::Secondary;
         return Button(title, row(group, title, ButtonWidth(label, options), ButtonHeight(options.size)), label, options);
     };
-    auto reload = [&] {
-        attempted = true;
-        try {
-            PWSTR docs = nullptr;
-            if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
-                throw std::runtime_error("Windows could not locate Documents.");
-            std::filesystem::path path(docs);
-            CoTaskMemFree(docs);
-            config.Load(path / L"My Games/Rocket League/TAGame/Config/TASystemSettings.ini");
-            hasBackup = std::filesystem::is_regular_file(config.Backup());
-            preset = 0;
-            error.clear();
-        } catch (const std::exception& e) { error = e.what(); }
-    };
-    if (!attempted) reload();
     auto& fps = app::GameFpsOverlay::Instance();
     const auto sample = fps.Comparison();
     char summary[256]{};
@@ -174,68 +153,8 @@ void DrawPerformance(ImRect& area, PageContext& context) {
         if (button(tests, "After changes", "Compare", !sample.before)) fps.Measure(2);
     }
     SkipTop(area, m.x3l);
-    if (!error.empty()) {
-        heading("Graphics unavailable", error.c_str());
-        auto retry = BeginSettingsPanel(area, m.rowHeight);
-        if (button(retry, "Read settings again", "Reload", false)) reload();
-        return;
-    }
-    context.services.game->Refresh();
-    const bool running = context.services.game->Status().running;
-    const bool blocked = running || sample.slot != 0;
-    heading("Rocket League graphics", running ? "Close Rocket League to apply or restore settings." :
-        "Try Competitive at 85% render scale. Lower scales soften the image. Dynamic lighting stays unchanged for underglow.");
-    static const std::vector<std::string> names{"Custom", "Potato", "Competitive", "Balanced", "Ultra"};
-    auto actions = BeginSettingsPanel(area, m.rowHeight * 4);
-    if (Dropdown("##graphicsPreset", row(actions, "Preset", control, DropdownHeight()), names, preset) && preset)
-        config.Select(graphics::Preset(preset));
-    auto save = [&](bool restore) {
-        try {
-            config.Save(restore, running);
-            hasBackup = true;
-            if (restore) preset = 0;
-            PushToast(ToastTone::Success, restore ? "Original graphics restored" : "Graphics applied", "Launch Rocket League to check the result.");
-        } catch (const std::exception& e) { PushToast(ToastTone::Error, "Could not apply graphics", e.what()); }
-    };
-    if (button(actions, "Back up and apply changes", "Apply", blocked || config.current == config.pending, true)) save(false);
-    if (button(actions, "Original graphics settings", "Restore", blocked || !hasBackup)) save(true);
-    if (button(actions, "Discard edits and read game settings", "Reload", false)) reload();
-    SkipTop(area, m.x3l);
-    heading("Fine tuning", "Adjust individual settings before applying. Reload if you changed options in the game.");
-    static constexpr std::array labels{"Dynamic shadows", "Motion blur", "Depth of field", "Ambient occlusion", "Bloom", "Light shafts", "Lens flares", "Distortion", "VSync"};
-    static const std::array<std::vector<std::string>, 4> choices{{
-        {"50%", "60%", "70%", "75%", "80%", "85%", "90%", "95%", "100%"},
-        {"Low", "Medium", "High"}, {"High", "Low"}, {"1x", "2x", "4x", "8x", "16x"}
-    }};
-    static const std::array<std::vector<int>, 4> numbers{{
-        {50,60,70,75,80,85,90,95,100}, {0,1,2}, {0,1}, {1,2,4,8,16}
-    }};
-    static constexpr std::array titles{"Render scale", "Detail mode", "Particle detail", "Anisotropic filtering"};
-    const auto count = std::count_if(config.pending.begin(), config.pending.end(), [](const auto& v){ return !v.empty(); });
-    auto options = BeginSettingsPanel(area, m.rowHeight * static_cast<float>(count));
-    for (size_t i = 0; i < choices.size(); ++i) {
-        auto& value = config.pending[labels.size() + i];
-        if (value.empty()) continue;
-        const auto& list = numbers[i];
-        const auto it = std::find(list.begin(), list.end(), std::atoi(value.c_str()));
-        int selected = it == list.end() ? -1 : static_cast<int>(it - list.begin());
-        DropdownOptions opt;
-        opt.placeholder = value.c_str();
-        if (Dropdown(titles[i], row(options, titles[i], control, DropdownHeight()), choices[i], selected, opt)) {
-            value = std::to_string(list[selected]) + (i ? "" : ".000000");
-            preset = 0;
-        }
-    }
-    for (size_t i = 0; i < labels.size(); ++i) {
-        auto& value = config.pending[i];
-        if (value.empty()) continue;
-        bool on = _stricmp(value.c_str(), "True") == 0 || value == "1";
-        if (Toggle(graphics::keys[i], row(options, labels[i], ToggleSize().x, ToggleSize().y), on)) {
-            value = on ? "True" : "False";
-            preset = 0;
-        }
-    }
-    SkipTop(area, m.xl);
+    DrawGraphicsPanel(area, context, "Try Competitive at 85% render scale. Lower scales soften the image. Dynamic lighting stays unchanged for underglow.",
+                      sample.slot != 0);
 }
 
 }  // namespace

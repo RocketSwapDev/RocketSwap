@@ -13,6 +13,7 @@
 #include "backend/MatchMap.h"
 #include "backend/WheelTrim.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
 #include "backend/AerialTrainer.h"
 #include "ui/pages/CustomTexturesPage.h"
 #include "update/GameKeys.h"
@@ -28,6 +29,7 @@
 #include "ui/components/Button.h"
 #include "app/Localization.h"
 #include "ui/components/Checkbox.h"
+#include "ui/components/GraphicsPrompt.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/StatusBadge.h"
@@ -303,7 +305,17 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 launching_ ? app::Tr("Preparing launch...") : launchLocked ? app::Tr("Starting...") :
                 app::Tr("Launch game");
             action.Max.x -= m.sm;
-            if (Button("##launchGame", action, launchLabel, launch)) {
+            bool start = Button("##launchGame", action, launchLabel, launch);
+            if (start && GraphicsPromptNeeded()) {
+                OpenGraphicsPrompt();
+                start = false;
+            }
+            switch (DrawGraphicsPrompt(game.running)) {
+                case GraphicsPromptChoice::Launch: start = !launch.disabled; break;
+                case GraphicsPromptChoice::Settings: context.state->Navigate(app::PageId::UnrealEngine); break;
+                case GraphicsPromptChoice::None: break;
+            }
+            if (start) {
                 lastLaunchError_.clear();
                 ClearConsole();
                 LogInfo("Launch", std::string("Preparing Rocket League through ") +
@@ -346,6 +358,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // Unwind the previous session before building the new
                             // base. Restore in reverse order: titles, custom
                             // cars, palette, then underglow.
+                            const auto recoveredStyle = backend::RestoreEngineStyle(assets);
+                            if (!recoveredStyle.first) return recoveredStyle;
                             if (!swaps->RestoreSessionFiles())
                                 return std::make_pair(false, swaps->LastError());
                             const auto recoveredTrainer = backend::RestoreAerialTrainer(assets);
@@ -418,6 +432,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             return std::make_pair(ok,ok ? std::string{} : launcher->LastError()); },
                         [titles,swaps,gameService,assets,gameRoot] {
                             titles->StopPreparedProxy();
+                            const auto engineStyle = backend::RestoreEngineStyle(assets);
+                            if (!engineStyle.first) LogError("UE6 Style", engineStyle.second);
                             if(!swaps->RestoreSessionFiles())
                                 LogErrorDetailed("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]",swaps->LastError());
                             const auto aerialTrainer = backend::RestoreAerialTrainer(assets);
