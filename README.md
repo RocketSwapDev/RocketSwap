@@ -102,8 +102,10 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
       ✅ <b>Workshop Maps</b> — browse, download &amp; load<br>
       ✅ <b>In-Game Workshop Menu</b> — switch pre-installed maps, search &amp; live-install downloads &amp; launch Freeplay (`F9` / `LB + RB + Back`)<br>
       ✅ <b>Instant Suite</b> — post-match actions<br>
+      🔬 <b>Unlimited Flips</b> — no flip cooldown in offline Freeplay<br>
       ✅ <b>Custom Quick Chats</b> — keyboard &amp; controller binds<br>
       ✅ <b>Custom Sounds</b> — goal, crossbar &amp; flip reset MP3s<br>
+      🔬 <b>Spotify Overlay</b> — see your current song while you play<br>
       🔬 <b>Match Map</b> — play matches on your chosen arena<br>
       🔬 <b>Invite by Epic ID</b> · <b>Auto GG</b> · <b>Hide Demo Smoke &amp; BOOM! Text</b>
     </td>

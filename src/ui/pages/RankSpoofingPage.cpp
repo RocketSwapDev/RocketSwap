@@ -181,7 +181,7 @@ void RankSpoofingPage::DrawSeasonRewards(const ImRect& content, PageContext& con
     const auto& c = theme::C(); const auto& m = theme::M();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##seasonRewards", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), 720.0f * theme::Active().scale());
+    ImRect area = NestedColumn(content.GetWidth());
     ImRect panel = TakeTop(area, 310.0f * theme::Active().scale()); Surface(panel);
     ImRect inner = Inset(panel, m.x3l, m.xxl); auto* dl = ImGui::GetWindowDrawList();
     draw::TextIn(dl, type::Role::Label, TakeTop(inner, type::LineHeight(type::Role::Label)), c.textPrimary, "Season reward level");
@@ -232,7 +232,7 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     const auto& c = theme::C(); const auto& m = theme::M(); const float scale = theme::Active().scale();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##rankSpoofPlaylists", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), std::round(980.0f * scale));
+    ImRect area = NestedColumn(content.GetWidth());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const auto emblem = [&](int tier, const ImRect& box, bool dimmed) {
         char image[32]; std::snprintf(image, sizeof(image), "ranks/%02d.png", std::clamp(tier, 0, 22));

@@ -3,6 +3,7 @@
 #include <objbase.h>
 #include <wincodec.h>
 
+#include <algorithm>
 #include <vector>
 
 namespace rs::platform {
@@ -57,6 +58,8 @@ void TextureStore::Shutdown() {
         }
     }
     views_.clear();
+    for (auto& entry : dynamic_) Release(entry.second);
+    dynamic_.clear();
     cache_.clear();
     device_ = nullptr;
     if (comInitialized_) {
@@ -77,6 +80,57 @@ Texture TextureStore::Get(const std::string& path) {
     const Texture texture = Load(path);
     cache_.emplace(path, texture);
     return texture;
+}
+
+void TextureStore::Release(Dynamic& picture) {
+    if (picture.view.valid()) reinterpret_cast<ID3D11ShaderResourceView*>(picture.view.id)->Release();
+    SafeRelease(picture.texture);
+    picture = {};
+}
+
+Texture TextureStore::Update(const std::string& name, int width, int height, const std::vector<unsigned char>& bgra) {
+    if (device_ == nullptr || width <= 0 || height <= 0 || bgra.size() != static_cast<size_t>(width) * height * 4) return {};
+    Dynamic& picture = dynamic_[name];
+    if (picture.view.size.x != static_cast<float>(width) || picture.view.size.y != static_cast<float>(height)) {
+        Release(picture);
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = static_cast<UINT>(width);
+        desc.Height = static_cast<UINT>(height);
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DYNAMIC;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        ID3D11ShaderResourceView* view = nullptr;
+        if (FAILED(device_->CreateTexture2D(&desc, nullptr, &picture.texture)) ||
+            FAILED(device_->CreateShaderResourceView(picture.texture, nullptr, &view))) {
+            Release(picture);
+            return {};
+        }
+        picture.view.id = reinterpret_cast<ImTextureID>(view);
+        picture.view.size = ImVec2(static_cast<float>(width), static_cast<float>(height));
+    }
+    ID3D11DeviceContext* context = nullptr;
+    device_->GetImmediateContext(&context);
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if (SUCCEEDED(context->Map(picture.texture, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        for (int y = 0; y < height; ++y) {
+            const unsigned char* from = bgra.data() + static_cast<size_t>(y) * width * 4;
+            unsigned char* to = static_cast<unsigned char*>(mapped.pData) + static_cast<size_t>(y) * mapped.RowPitch;
+            for (int x = 0; x < width; ++x, from += 4, to += 4) {
+                // ImGui blends straight alpha.
+                const int alpha = from[3];
+                for (int channel = 0; channel < 3; ++channel)
+                    to[channel] = static_cast<unsigned char>(alpha ? std::min(255, (from[2 - channel] * 255 + alpha / 2) / alpha) : 0);
+                to[3] = from[3];
+            }
+        }
+        context->Unmap(picture.texture, 0);
+    }
+    context->Release();
+    return picture.view;
 }
 
 Texture TextureStore::Load(const std::string& path) {

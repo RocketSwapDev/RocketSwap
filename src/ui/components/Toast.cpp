@@ -2,6 +2,7 @@
 #include "app/AppState.h"
 #include "app/DiagnosticReporting.h"
 #include "app/ProjectLinks.h"
+#include "app/Localization.h"
 #include "ui/PublicError.h"
 
 #include <windows.h>
@@ -92,6 +93,9 @@ void PushToast(ToastTone tone, std::string title, std::string message) {
         message=PublicError(message);
         if(PublicError(title)!=title) title="Operation failed";
     }
+    title = app::Tr(title.c_str());
+    // Warnings and errors stay in English so the copied text matches the report.
+    if (tone != ToastTone::Error && tone != ToastTone::Warning) message = app::Tr(message.c_str());
     for (Toast& existing : g_toasts) {
         if (!existing.dismissed && existing.tone == tone && existing.title == title &&
             existing.message == message) {

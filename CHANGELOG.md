@@ -1,5 +1,7 @@
 # Unreleased
 
+- Added **Spotify Overlay** (**Miscellaneous -> Spotify Overlay**): see the song you are listening to while you play, with its cover, artist and progress. Press **Move and resize** to drag it anywhere inside Rocket League and resize it at its corners. Pick one of three styles and your own colors, or show it only when the song changes. It can also show other music players and needs no Spotify login. RocketSwap has to stay open. Overlays cannot show over exclusive Fullscreen, so the page offers a one-click switch to Borderless.
+- Added **Unlimited Flips** (**Miscellaneous -> Unlimited Flips**): flip again in the air as often as you want, with no cooldown. Turn it off or on while you play with a key (`F3` by default) or a controller button, and hide the in-game text if you like. It only works in offline Freeplay, never in matches.
 - RocketSwap now reads who is wearing a title from a file instead of asking its server each time, which means much less server traffic. Your own title still changes right away. Another player's title can take about 1.5 minutes longer to appear, change or disappear.
 - Fixed **Restore** and the next launch putting an older `TAGame.upk` back over the new one when a December Rocket League update installed while item swaps were still active, for example after a crash.
 - Error reports for a skipped start screen (`RS-L02`) now include the reason, so we can find the cause.

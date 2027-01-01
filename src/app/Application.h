@@ -39,6 +39,8 @@ private:
     void MonitorGameClose();
     void MonitorUpdateCheck();
     void SyncThemeWithPreferences(bool force);
+    // Reloads the fonts after the custom font changed. Call between frames.
+    void SyncFontsWithPreferences();
     static std::string LocateAssets();
 
     platform::Win32Window window_;
@@ -82,6 +84,7 @@ private:
     // Cached so the theme is only rebuilt when something actually changed.
     std::string appliedAccent_;
     theme::Surface appliedSurface_ = theme::Surface::Charcoal;
+    std::string appliedFont_;
     float appliedScale_ = 0.0f;
 };
 

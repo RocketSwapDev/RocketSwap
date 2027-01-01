@@ -41,7 +41,6 @@
 #include "ui/components/Tabs.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
-#include "ui/components/SegmentedControl.h"
 #include "ui/components/SearchField.h"
 #include "ui/components/Toast.h"
 #include "ui/components/Tooltip.h"
@@ -2216,7 +2215,7 @@ void CustomTexturesPage::Draw(const ImRect& content, PageContext& context) {
     importButton.disabled = working_;
     const char* importLabel =
         importing_ && downloadingId_.empty() ? "Importing..." : "Import pack";
-    const float rowH = std::max(SegmentedHeight(), ButtonHeight(importButton.size));
+    const float rowH = std::max(TabsHeight(), ButtonHeight(importButton.size));
     ImRect row = TakeTop(area, rowH);
     ImRect importBox = RightCenter(
         row, ImVec2(ButtonWidth(importLabel, importButton), ButtonHeight(importButton.size)));
@@ -2239,15 +2238,12 @@ void CustomTexturesPage::Draw(const ImRect& content, PageContext& context) {
           context.state->Navigate(app::PageId::DecalStudio);
       }
     }
-    const std::vector<std::string> categories = {"Decals", "Balls", "Boost HUD"};
-    SegmentedOptions tabs;
-    tabs.icons = {icons::Icon::Sticker, icons::Icon::Sparkle, icons::Icon::Bolt};
+    const std::vector<TabItem> categories = {{"Decals"}, {"Balls"}, {"Boost HUD"}};
     const ImRect segment = LeftCenter(
-        row, ImVec2(std::min(row.GetWidth(), SegmentedWidth(categories, tabs)),
-                    SegmentedHeight(tabs)));
+        row, ImVec2(std::min(row.GetWidth(), TabsWidth(categories)), TabsHeight()));
     const int previous = category_;
     if (context.requestedSection >= 0) category_ = context.requestedSection;
-    SegmentedControl("##textureCategories", segment, categories, category_, tabs);
+    Tabs("##textureCategories", segment, categories, category_);
     if (category_ != previous) {
       loaded_ = false;
       Refresh();

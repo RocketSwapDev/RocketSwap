@@ -58,7 +58,9 @@ bool SegmentedControl(const char* id, const ImRect& bounds, const std::vector<st
     const float padding = std::max(2.0f, std::round(3.0f * theme::Active().scale()));
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    draw::HDivider(dl, box.Min.x, box.Max.x, box.Max.y - 1.0f, c.borderSubtle);
+    const bool pills = theme::Active().look().pillTabs;
+    if (pills) draw::Panel(dl, box, c.surface, c.borderSubtle, rounding);
+    else draw::HDivider(dl, box.Min.x, box.Max.x, box.Max.y - 1.0f, c.borderSubtle);
 
     const ImRect inner = Inset(box, padding);
     const float count = static_cast<float>(labels.size());
@@ -76,7 +78,9 @@ bool SegmentedControl(const char* id, const ImRect& bounds, const std::vector<st
     const ImRect indicator(std::round(inner.Min.x + segmentWidth * animated), inner.Min.y,
                            std::round(inner.Min.x + segmentWidth * (animated + 1.0f)),
                            inner.Max.y);
-    if (!options.disabled) {
+    if (!options.disabled && pills) {
+        draw::Rect(dl, indicator, c.surfaceActive, std::max(1.0f, rounding - padding));
+    } else if (!options.disabled) {
         const float half = std::min(segmentWidth * 0.3f, 28.0f * theme::Active().scale());
         draw::Rect(dl, ImRect(indicator.GetCenter().x - half, box.Max.y - 2.0f,
                              indicator.GetCenter().x + half, box.Max.y), c.accent, 0.0f);

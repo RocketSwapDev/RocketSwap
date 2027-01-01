@@ -18,7 +18,7 @@ How to check a change before it's merged: which tests to run, how to run them, h
 | Docs only | Nothing; check the links and the Markdown preview |
 | `src/update/`, `installer/`, `tools/sign-update.ps1` | `RocketSwapUpdateSignatureContracts`, `RocketSwapUpdateBootstrapContracts`, and the installer's `--self-test` |
 | Launch, game folder or launcher detection | `RocketSwapLaunchContracts`, `RocketSwapGameInstallContracts`, `RocketSwapEpicInstallContracts` |
-| Overlays or tracker | `RocketSwapOverlayContracts` |
+| Overlays or tracker | `RocketSwapOverlayContracts`, `RocketSwapSpotifyOverlayContracts` (pass it the `assets\fonts` folder) |
 | Quick Chat or controllers | `RocketSwapQuickChatContracts`, `RocketSwapQuickChatControllerContracts`, `RocketSwapControllerPollingContracts`, `RocketSwapControllerBindingsContracts` |
 | Instant Suite, underglow, wheel camber | `RocketSwapInstantSuiteContracts`, `RocketSwapUnderglowSettingsContracts`, and the Python tests in `tools/native-cosmetics` |
 | Presets | `RocketSwapBakkesPresetContracts`, `RocketSwapPaletteStoreContracts` |

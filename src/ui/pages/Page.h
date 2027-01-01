@@ -51,6 +51,8 @@ ImRect PageContentRect(const ImRect& content, float maxWidth = 0.0f);
 // then slice from the top down.
 ImRect PageColumn(float availableWidth, float maxWidth = 0.0f);
 ImRect MiscToolColumn(float availableWidth);
+// For a scroll area that already sits inside the page column: full width, less the scrollbar.
+ImRect NestedColumn(float availableWidth);
 
 // Bottom padding reserved under the last element of a scrolling page.
 float PageBottomPadding();

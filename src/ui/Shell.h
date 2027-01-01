@@ -50,6 +50,7 @@ private:
     app::CratesAnnouncement cratesAnnouncement_;
     double newYearShowStart_ = -1.0;
     const wchar_t* lastWindowIcon_ = nullptr;
+    ImRect FeatureSearchBox(const ImRect& bar) const;
     void DrawFeatureSearch(const ImRect& bar);
     std::string featureQuery_;
     int featureSelection_ = 0;

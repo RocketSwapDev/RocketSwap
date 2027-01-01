@@ -16,6 +16,7 @@
 #include "ui/components/Tooltip.h"
 #include "ui/core/Anim.h"
 #include "ui/core/AnimatedBackground.h"
+#include "ui/components/IconButton.h"
 #include "ui/core/Draw.h"
 #include "ui/core/Layout.h"
 #include "ui/core/Widget.h"
@@ -45,6 +46,7 @@
 #include "ui/pages/WorkshopMapsPage.h"
 #include "ui/theme/Theme.h"
 #include "ui/theme/Typography.h"
+#include "app/Localization.h"
 #include "app/UpdateService.h"
 
 namespace rs::ui {
@@ -52,6 +54,9 @@ namespace {
 
 // Window buttons follow the platform's proportions so muscle memory still
 // works, but take our colours and stroke weight.
+constexpr float kChromeButtonWidth = 42.0f;
+constexpr float kSplitChromeButtonWidth = 34.0f;  // grouped in one rounded box
+
 struct ChromeButton {
     icons::Icon icon;
     const char* id;
@@ -239,9 +244,62 @@ void Shell::DrawWindowChrome(const ImRect& bounds) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     draw::Rect(dl, bounds, c.canvasDeep, 0.0f);
-    draw::HDivider(dl, bounds.Min.x, bounds.Max.x, bounds.Max.y - m.borderWidth, c.borderSubtle);
+    const bool split = theme::Active().look().splitHeader;
+    const float sidebarRight = bounds.Min.x + SidebarWidth(*context_.state);
+    draw::HDivider(dl, split ? sidebarRight : bounds.Min.x, bounds.Max.x,
+                   bounds.Max.y - m.borderWidth, c.borderSubtle);
 
-    {
+    if (split) {
+        // The sidebar column runs to the top of the window and holds the logo;
+        // the page column starts with a breadcrumb.
+        draw::VDivider(dl, sidebarRight - m.borderWidth, bounds.Min.y, bounds.Max.y, c.borderSubtle);
+        const bool collapsed = context_.state->preferences.sidebarCollapsed;
+        const float logoSize = std::round(22.0f * scale);
+        const float logoX = collapsed ? std::round((bounds.Min.x + sidebarRight - logoSize) * 0.5f)
+                                      : bounds.Min.x + m.xl;
+        const float logoY = std::round(bounds.GetCenter().y - logoSize * 0.5f);
+        const char* seasonal = app::HolidayEvent::AppBranding().titleLogo;
+        const platform::Texture logo = context_.Image(seasonal ? seasonal : "images/logo.png");
+        float textX = logoX;
+        if (logo.valid()) {
+            draw::ImageContain(dl, logo.id, logo.size,
+                               ImRect(logoX, logoY, logoX + logoSize, logoY + logoSize));
+            textX += logoSize + m.md;
+        }
+        if (!collapsed)
+            draw::TextIn(dl, type::Role::SectionTitle, ImRect(textX, bounds.Min.y, sidebarRight, bounds.Max.y),
+                         c.textPrimary, "RocketSwap", draw::Align::Left);
+
+        ImRect crumb(sidebarRight + m.pagePadX, bounds.Min.y, FeatureSearchBox(bounds).Min.x - m.lg, bounds.Max.y);
+        // Expanded, the toggle sits beside the logo; collapsed, it leads the breadcrumb.
+        const float toggle = m.controlSm;
+        const float toggleX = collapsed ? sidebarRight + m.md : sidebarRight - m.md - toggle;
+        const float toggleY = std::round(bounds.GetCenter().y - toggle * 0.5f);
+        IconButtonOptions toggleOptions;
+        toggleOptions.size = ButtonSize::Small;
+        toggleOptions.tooltip = collapsed ? "Expand sidebar" : "Collapse sidebar";
+        if (collapsed) crumb.Min.x = toggleX + toggle + m.md;
+        if (IconButton("##collapse", ImRect(toggleX, toggleY, toggleX + toggle, toggleY + toggle),
+                       icons::Icon::PanelLeft, toggleOptions))
+            context_.state->preferences.sidebarCollapsed = !collapsed;
+        const app::PageId page = context_.state->page;
+        const char* group = nullptr;
+        for (const NavEntry& entry : NavEntries()) {
+            if (entry.group) group = entry.group;
+            if (entry.page == page) break;
+            if (&entry == &NavEntries().back()) group = nullptr;  // opened from another page
+        }
+        if (group) {
+            const char* label = app::Tr(group);
+            const float labelW = draw::TextSize(type::Role::Secondary, label).x;
+            const float slashW = draw::TextSize(type::Role::Secondary, "/").x;
+            draw::TextIn(dl, type::Role::Secondary, crumb, c.textTertiary, label, draw::Align::Left);
+            crumb.Min.x += labelW + m.md;
+            draw::TextIn(dl, type::Role::Secondary, crumb, c.textDisabled, "/", draw::Align::Left);
+            crumb.Min.x += slashW + m.md;
+        }
+        draw::TextIn(dl, type::Role::Label, crumb, c.textPrimary, app::PageTitle(page), draw::Align::Left);
+    } else {
         float textX = bounds.Min.x + m.lg;
         if (const auto logo = app::HolidayEvent::AppBranding().titleLogo) {
             const platform::Texture seasonalLogo = context_.Image(logo);
@@ -262,24 +320,34 @@ void Shell::DrawWindowChrome(const ImRect& bounds) {
                      c.accent, "Swap", draw::Align::Left);
     }
 
-    const float buttonWidth = std::round(42.0f * scale);
+    const float buttonWidth = std::round((split ? kSplitChromeButtonWidth : kChromeButtonWidth) * scale);
 
     if (window_ == nullptr) return;
 
     const bool maximized = window_->maximized();
     const ChromeButton buttons[] = {
-        {icons::Icon::WindowMinimize, "##winMin", "Minimise", false},
-        {maximized ? icons::Icon::WindowRestore : icons::Icon::WindowMaximize, "##winMax",
+        {split ? icons::Icon::Minus : icons::Icon::WindowMinimize, "##winMin", "Minimise", false},
+        {split ? (maximized ? icons::Icon::ShrinkCorners : icons::Icon::ExpandCorners)
+               : (maximized ? icons::Icon::WindowRestore : icons::Icon::WindowMaximize), "##winMax",
          maximized ? "Restore" : "Maximise", false},
-        {icons::Icon::WindowClose, "##winClose", "Close", true},
+        {split ? icons::Icon::Close : icons::Icon::WindowClose, "##winClose", "Close", true},
     };
 
     float x = bounds.Max.x;
+    if (split) {
+        x = std::round(bounds.Max.x - m.lg);
+        draw::Panel(dl, ImRect(x - 3.0f * buttonWidth, bounds.Min.y + m.md, x, bounds.Max.y - m.md),
+                    c.surface, c.borderSubtle, m.radiusSm);
+    }
     RECT maximizeRect{0, 0, 0, 0};
 
     for (int i = 2; i >= 0; --i) {
         const ChromeButton& button = buttons[i];
-        const ImRect box(std::round(x - buttonWidth), bounds.Min.y, std::round(x), bounds.Max.y);
+        ImRect box(std::round(x - buttonWidth), bounds.Min.y, std::round(x), bounds.Max.y);
+        const ImRect visual = split ? Inset(ImRect(box.Min.x, bounds.Min.y + m.md, box.Max.x, bounds.Max.y - m.md),
+                                            std::round(3.0f * scale)) : box;
+        // The window corner still closes, even though the button is drawn inset.
+        if (split && i == 2) box.Max.x = bounds.Max.x;
         x -= buttonWidth;
 
         // The maximise button is hit-tested by the window so Windows can offer
@@ -297,15 +365,15 @@ void Shell::DrawWindowChrome(const ImRect& bounds) {
         if (hover > 0.005f) {
             const ImU32 fill = button.danger ? theme::WithAlpha(c.error, hover * 0.92f)
                                              : theme::WithAlpha(c.surfaceHover, hover);
-            draw::Rect(dl, box, fill, 0.0f);
+            draw::Rect(dl, visual, fill, split ? m.radiusSm - std::round(3.0f * scale) : 0.0f);
         }
         const ImU32 glyph =
             button.danger && hover > 0.5f
                 ? theme::Hex(0xFFFFFF)
                 : theme::Mix(c.textTertiary, c.textPrimary, hover);
-        icons::DrawCentered(dl, button.icon, box.GetCenter(), std::round(16.0f * scale), glyph,
+        icons::DrawCentered(dl, button.icon, visual.GetCenter(), std::round((split ? 15.0f : 16.0f) * scale), glyph,
                             std::max(1.1f, 1.15f * scale));
-        draw::FocusRing(dl, Inset(box, m.xs), m.radiusSm, state.focus);
+        draw::FocusRing(dl, split ? visual : Inset(box, m.xs), m.radiusSm, state.focus);
 
         if (isMaximize) {
             maximizeRect = {static_cast<LONG>(box.Min.x), static_cast<LONG>(box.Min.y),
@@ -322,25 +390,38 @@ void Shell::DrawWindowChrome(const ImRect& bounds) {
     window_->SetMaximizeButtonRect(maximizeRect);
 }
 
+ImRect Shell::FeatureSearchBox(const ImRect& bar) const {
+    const auto& m = theme::M();
+    const float scale = theme::Active().scale();
+    if (theme::Active().look().splitHeader) {
+        const float right = std::round(bar.Max.x - 3.0f * std::round(kSplitChromeButtonWidth * scale) - m.lg - m.md);
+        const float free = right - (bar.Min.x + SidebarWidth(*context_.state)) - 220.f * scale;
+        const float width = std::clamp(free, 0.f, 260.f * scale);
+        return ImRect(std::round(right - width), bar.Min.y + m.md, right, bar.Max.y - m.md);
+    }
+    const float width = std::min(400.f * scale, bar.GetWidth() - 320.f * scale);
+    const float x = std::round(bar.GetCenter().x - width / 2);
+    return ImRect(x, bar.Min.y + m.xs, x + width, bar.Max.y - m.xs);
+}
+
 void Shell::DrawFeatureSearch(const ImRect& bar) {
     const auto& m = theme::M();
     const auto& c = theme::C();
     const float scale = theme::Active().scale();
-    const float width = std::min(400.f * scale, bar.GetWidth() - 320.f * scale);
-    if (width <= 0.f) return;
-    const float x = std::round(bar.GetCenter().x - width / 2);
-    const ImRect box(x, bar.Min.y + m.xs, x + width, bar.Max.y - m.xs);
+    const bool split = theme::Active().look().splitHeader;
+    const ImRect box = FeatureSearchBox(bar);
+    if (box.GetWidth() <= 0.f) return;
     const auto hit = Interactive("##featureSearch", box);
     auto* dl = ImGui::GetWindowDrawList();
-    draw::Rect(dl, box, hit.hovered ? c.surfaceHover : c.surfaceInset, m.radiusSm);
-    draw::RectOutline(dl, box, hit.hovered ? c.borderStrong : c.border, m.radiusSm);
+    draw::Rect(dl, box, hit.hovered ? c.surfaceHover : split ? c.surface : c.surfaceInset, m.radiusSm);
+    draw::RectOutline(dl, box, hit.hovered ? c.borderStrong : split ? c.borderSubtle : c.border, m.radiusSm);
     ImRect text = Inset(box, m.md, 0.f);
     icons::DrawCentered(dl, icons::Icon::Search, TakeLeft(text, m.iconMd).GetCenter(),
                         m.iconMd, c.textSecondary);
     text.Min.x += m.sm;
     draw::TextIn(dl, type::Role::Caption, TakeRight(text, 46.f * scale),
                  c.textTertiary, "Ctrl K", draw::Align::Right);
-    draw::TextIn(dl, type::Role::Body, text, c.textSecondary, "Search features");
+    draw::TextIn(dl, type::Role::Body, text, c.textSecondary, app::Tr("Search features"));
 
     constexpr auto popup = "##globalSearch";
     if (hit.pressed || (ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_K, false) &&
@@ -354,10 +435,11 @@ void Shell::DrawFeatureSearch(const ImRect& bar) {
     const float panelW = std::min(480.f * scale, bar.GetWidth() - 2 * m.md);
     const float panelH = std::min(ImGui::GetMainViewport()->Size.y - bar.GetHeight() - m.md,
                                   SearchFieldHeight() + 8 * m.navItemHeight + 3 * m.md);
-    ImGui::SetNextWindowPos(ImVec2(bar.GetCenter().x - panelW / 2, bar.Max.y));
+    const float panelX = split ? std::max(bar.Min.x + m.md, box.Max.x - panelW) : bar.GetCenter().x - panelW / 2;
+    ImGui::SetNextWindowPos(ImVec2(panelX, split ? box.Min.y : bar.Max.y));
     ImGui::SetNextWindowSize(ImVec2(panelW, panelH));
     ImGui::PushStyleColor(ImGuiCol_PopupBg, c.surfaceRaised);
-    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, m.radiusSm);
+    ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, split ? m.radiusMd : m.radiusSm);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(m.md, m.md));
     if (ImGui::BeginPopup(popup, ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar)) {
         const auto origin = ImGui::GetCursorScreenPos();
@@ -366,6 +448,7 @@ void Shell::DrawFeatureSearch(const ImRect& bar) {
         if (opening) ImGui::SetKeyboardFocusHere();
         SearchFieldOptions options;
         options.placeholder = "Search features";
+        options.bare = split;
         const bool edited = SearchField("##query", TakeTop(area, SearchFieldHeight()), featureQuery_, options);
         const auto results = FindFeatures(featureQuery_);
         const int count = static_cast<int>(results.size());
@@ -376,17 +459,21 @@ void Shell::DrawFeatureSearch(const ImRect& bar) {
         int chosen = !opening && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
                                   ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false)) ? featureSelection_ : -1;
 
-        SkipTop(area, m.md);
+        if (split)
+            draw::HDivider(ImGui::GetWindowDrawList(), area.Min.x - m.md, area.Max.x + m.md, area.Min.y + m.xs, c.borderSubtle);
+        SkipTop(area, split ? m.md + m.xs : m.md);
         ImGui::SetCursorScreenPos(area.Min);
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+        ImGui::PushStyleVar(ImGuiStyleVar_ScrollbarSize, split ? m.sm : ImGui::GetStyle().ScrollbarSize);
+        ImGui::PushStyleColor(ImGuiCol_ScrollbarBg, split ? IM_COL32(0, 0, 0, 0) : ImGui::GetColorU32(ImGuiCol_ScrollbarBg));
         if (ImGui::BeginChild("##matches", area.GetSize())) {
             auto* list = ImGui::GetWindowDrawList();
             if (!count) draw::TextIn(list, type::Role::Body, area, c.textSecondary,
-                                     "No matching features", draw::Align::Center);
+                                     app::Tr("No matching features"), draw::Align::Center);
             for (int i = 0; i < count; ++i) {
                 const auto& item = results[i];
                 const auto pos = ImGui::GetCursorScreenPos();
-                ImRect row(pos.x, pos.y, pos.x + ImGui::GetContentRegionAvail().x, pos.y + m.navItemHeight);
+                ImRect row(pos.x, pos.y, pos.x + ImGui::GetContentRegionAvail().x - (split ? m.xs : 0.f), pos.y + m.navItemHeight);
                 ImGui::PushID(i);
                 const auto action = Interactive("##result", row);
                 ImGui::PopID();
@@ -398,7 +485,7 @@ void Shell::DrawFeatureSearch(const ImRect& bar) {
                     if (selected || action.hovered)
                         draw::Rect(list, row, selected ? c.navSelected : c.navHover, m.radiusSm);
                     ImRect inner = Inset(row, m.md, 0.f);
-                    icons::DrawCentered(list, NavEntryFor(item.page).icon, TakeLeft(inner, m.iconMd).GetCenter(),
+                    icons::DrawCentered(list, NavIcon(NavEntryFor(item.page)), TakeLeft(inner, m.iconMd).GetCenter(),
                                         m.iconMd, selected ? c.accent : c.textSecondary);
                     inner.Min.x += m.md;
                     if (item.section >= 0 || std::string_view(item.label) != app::PageTitle(item.page))
@@ -410,7 +497,8 @@ void Shell::DrawFeatureSearch(const ImRect& bar) {
             }
         }
         ImGui::EndChild();
-        ImGui::PopStyleVar();
+        ImGui::PopStyleColor();
+        ImGui::PopStyleVar(2);
         if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
             ImGui::CloseCurrentPopup();
         } else if (chosen >= 0 && chosen < count) {
