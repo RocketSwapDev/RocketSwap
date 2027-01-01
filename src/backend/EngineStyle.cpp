@@ -16,13 +16,20 @@ std::filesystem::path Folder() {
     return std::filesystem::path(local) / L"RocketSwapRS/EngineStyle";
 }
 std::wstring Quote(const std::filesystem::path& p) { return L"\"" + p.wstring() + L"\""; }
-std::pair<bool, std::string> Run(const std::filesystem::path& assets, const std::filesystem::path& game, bool restore) try {
+void ReportProgress(const std::filesystem::path& file, const std::function<void(float)>& progress) {
+    int done = 0, total = 0;
+    std::ifstream in(file);
+    if (in >> done >> total && total > 0) progress(std::clamp(static_cast<float>(done) / total, 0.0f, 1.0f));
+}
+std::pair<bool, std::string> Run(const std::filesystem::path& assets, const std::filesystem::path& game, bool restore,
+                                 const std::function<void(float)>& progress = {}) try {
     const auto folder = Folder();
     if (restore && !std::filesystem::exists(folder / L"session.json")) return {true, ""};
     const auto helper = assets / L"tools/native-avatar/runtime/RocketSwap.NativeAvatar/RocketSwap.NativeAvatar.exe";
     if (!std::filesystem::is_regular_file(helper)) return {false, "The UE6 Style helper is missing. Repair RocketSwap."};
     std::filesystem::create_directories(folder);
     const auto result = folder / (L"result-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".json");
+    const auto steps = folder / L"progress.txt"; std::error_code stale; std::filesystem::remove(steps, stale);
     std::wstring command = Quote(helper) + L" --engine-style --state " + Quote(folder) + L" --result " + Quote(result);
     if (restore) command += L" --restore";
     else command += L" --game " + Quote(game) + L" --config " + Quote(folder / L"settings.json") +
@@ -31,13 +38,17 @@ std::pair<bool, std::string> Run(const std::filesystem::path& assets, const std:
     startup.dwFlags = STARTF_USESHOWWINDOW; startup.wShowWindow = SW_HIDE;
     if (!CreateProcessW(helper.c_str(), command.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr,
                         helper.parent_path().c_str(), &startup, &process)) return {false, HelperLaunchError(GetLastError())};
-    const auto wait = WaitForSingleObject(process.hProcess, kPrepareTimeoutMs); DWORD exit = 1;
+    const auto started = GetTickCount64(); DWORD wait = WAIT_TIMEOUT, exit = 1;
+    while (wait == WAIT_TIMEOUT && GetTickCount64() - started < kPrepareTimeoutMs) {
+        wait = WaitForSingleObject(process.hProcess, 200);
+        if (progress) ReportProgress(steps, progress);
+    }
     if (wait == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &exit);
     else { TerminateProcess(process.hProcess, 124); WaitForSingleObject(process.hProcess, 5000); }
     CloseHandle(process.hThread); CloseHandle(process.hProcess);
     if (wait != WAIT_OBJECT_0) return {false, "UE6 Style timed out. Your recovery files were kept."};
     Json value; std::ifstream(result) >> value;
-    std::error_code ec; std::filesystem::remove(result, ec);
+    std::error_code ec; std::filesystem::remove(result, ec); std::filesystem::remove(steps, ec);
     return {exit == 0 && value.value("success", false), value.value("message", std::string("UE6 Style failed."))};
 } catch (const std::exception& e) { return {false, e.what()}; }
 }
@@ -48,7 +59,7 @@ EngineStyleSettings LoadEngineStyle() {
         settings.enabled = value.value("enabled", false);
         settings.grass = value.value("grass", true);
         settings.colors = value.value("colors", true);
-        settings.height = std::clamp(value.value("height", settings.height), 8, 40);
+        settings.height = std::clamp(value.value("grassHeight", settings.height), 8, 40);
         settings.askGraphics = value.value("askGraphics", true);
     } catch (...) {}
     return settings;
@@ -58,17 +69,18 @@ bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error) tr
     const auto temp = folder / L"settings.tmp"; const auto path = folder / L"settings.json";
     std::ofstream out(temp);
     out << Json{{"version", 1}, {"enabled", settings.enabled}, {"grass", settings.grass}, {"colors", settings.colors},
-                {"height", settings.height}, {"askGraphics", settings.askGraphics}}.dump(2);
+                {"grassHeight", settings.height}, {"askGraphics", settings.askGraphics}}.dump(2);
     out.close();
     if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "UE6 Style settings could not be saved."; return false;
     }
     return true;
 } catch (...) { error = "UE6 Style settings could not be saved."; return false; }
-std::pair<bool, std::string> PrepareEngineStyle(const std::filesystem::path& game, const std::filesystem::path& assets) {
+std::pair<bool, std::string> PrepareEngineStyle(const std::filesystem::path& game, const std::filesystem::path& assets,
+                                                const std::function<void(float)>& progress) {
     const auto settings = LoadEngineStyle();
     if (!settings.enabled || (!settings.grass && !settings.colors)) return {true, ""};
-    return Run(assets, game, false);
+    return Run(assets, game, false, progress);
 }
 std::pair<bool, std::string> RestoreEngineStyle(const std::filesystem::path& assets) { return Run(assets, {}, true); }
 std::filesystem::path GraphicsSettingsFile() {

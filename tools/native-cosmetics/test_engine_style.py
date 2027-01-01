@@ -70,8 +70,67 @@ class Edits(unittest.TestCase):
 
     def test_settings_are_checked(self):
         self.assertFalse(es.config({})['enabled'])
-        for bad in (dict(height=7),dict(height=41),dict(height='20'),dict(height=float('nan')),dict(enabled=1),dict(distance=30000)):
+        for bad in (dict(grassHeight=7),dict(grassHeight=41),dict(grassHeight='20'),dict(grassHeight=float('nan')),dict(enabled=1),dict(distance=30000)):
             with self.assertRaises(ValueError,msg=bad):es.config(bad)
+
+    def test_a_spare_name_can_be_replaced(self):
+        names=b''.join(struct.pack('<i',len(n)+1)+n.encode()+b'\0'+bytes(8) for n in ('None','TestPostProcess','TestPostProcessChain','Last'))
+        plain=names+bytes(-len(names)%16);key=b'k'*32;provider=es.editor.DecryptionProvider;encrypted=provider.encrypt_ecb(key,plain)
+        package=es.Package.__new__(es.Package);package.header=(100,plain,encrypted,key);package.names={'None':0,'TestPostProcess':1,'Last':3}
+        ranges=package.rename('TestPostProcess','SceneHighLights');self.assertEqual(package.names['SceneHighLights'],1)
+        changed=bytearray(encrypted)
+        for offset,before,after in ranges:
+            at=offset-100;self.assertEqual((len(before),at%16),(len(after),0));self.assertEqual(bytes(changed[at:at+len(before)]),before)
+            changed[at:at+len(after)]=after
+        self.assertEqual(provider.decrypt_ecb(key,bytes(changed)),plain.replace(b'TestPostProcess\0',b'SceneHighLights\0'))
+        for old,new in (('Last','Longer'),('Last','None'),('Gone','Late')):
+            with self.assertRaises(ValueError,msg=(old,new)):package.rename(old,new)
+
+GRID=(1/4,1/16,1/8)
+
+def picture(size,shade):
+    """A DXT5 picture from shade(x,y): one green per 4x4 block."""
+    blocks=[]
+    for y in range(size//4):
+        for x in range(size//4):
+            green=shade((x+.5)*4/size,(y+.5)*4/size);blocks.append(struct.pack('<Q2HI',x*y,green<<5,max(0,green-2)<<5,x+y))
+    return b''.join(blocks)
+
+def checkers(x,y):
+    """Squares like Beckwith Park, with one bright line across."""
+    if .5<x<.508:return 60
+    return 20+(6 if es.stripes(64,GRID)[int(x*64)] else 0)+(6 if es.stripes(64,GRID)[int(y*64)] else 0)
+
+def greens(block):return [c>>5&63 for c in struct.unpack('<%dH'%(len(block)//2),block)[4::8]]
+
+class Pitches(unittest.TestCase):
+    def test_squares_are_evened_out_and_the_rest_stays(self):
+        block=picture(1024,checkers);steps=es.square_steps(es.brightness(block),256,GRID)
+        self.assertTrue(all(.1<step<.4 for step in steps),steps)
+        made=es.soften(block,1024,1024,GRID,steps);self.assertEqual(len(made),len(block))
+        before,after=greens(block),greens(made);ground=[i for i in range(65536) if i%256 not in (128,129)]
+        spread=lambda row:max(row)-min(row)
+        self.assertGreater(spread([before[i] for i in ground]),10);self.assertLess(spread([after[i] for i in ground]),5)
+        line=[after[i] for i in range(65536) if i%256==128];self.assertGreater(min(line),45)
+        for at in range(0,len(block),16):   # only the two colors change
+            self.assertEqual((block[at:at+8],block[at+12:at+16]),(made[at:at+8],made[at+12:at+16]))
+
+    def test_a_pitch_without_squares_is_left_alone(self):
+        for shade in (lambda x,y:25,lambda x,y:60 if .5<x<.508 else 25):
+            self.assertEqual(es.square_steps(es.brightness(picture(1024,shade)),256,GRID),[0.,0.])
+
+    def test_shapes_keep_their_lines(self):
+        block=picture(1024,checkers);dark=es.brightness(block);around=es.surroundings(es.surroundings(dark,256,32),256,32)
+        before,after=greens(block),greens(es.soften_shapes(block,1024,1024,[round(16*v) for v in around]))
+        ground=[i for i in range(65536) if i%256 not in (128,129)]
+        self.assertLess(max(after[i] for i in ground)-min(after[i] for i in ground),8)
+        self.assertEqual([after[i] for i in range(65536) if i%256==128],[before[i] for i in range(65536) if i%256==128])
+
+    def test_every_stored_picture_is_found(self):
+        data=b'settings'*9;wanted=[]
+        for size in (64,32,16,8):
+            data+=struct.pack('<iii',0,size*size,size*size);wanted.append((size,size,len(data)));data+=b'p'*(size*size)+struct.pack('<ii',size,size)
+        self.assertEqual(es.mips(data,64,64),wanted);self.assertEqual(es.mips(data,128,128),[]);self.assertEqual(es.mips(data[:200],64,64),[])
 
 class Files(unittest.TestCase):
     def setUp(self):
@@ -179,6 +238,6 @@ class Files(unittest.TestCase):
         on=es.config(dict(enabled=True));names=[p.name for p in es.targets(self.cooked,on)]
         self.assertEqual(names,['CS_Field.upk','Labs_Octagon_P.upk','Park_P.upk','Startup.upk'])
         self.assertEqual([p.name for p in es.targets(self.cooked,dict(on,grass=False))],['Startup.upk'])
-        self.assertNotIn('Startup.upk',[p.name for p in es.targets(self.cooked,dict(on,colors=False))])
+        self.assertIn('Startup.upk',[p.name for p in es.targets(self.cooked,dict(on,colors=False))])   # the DFH Stadium pitch
 
 if __name__=='__main__':unittest.main()

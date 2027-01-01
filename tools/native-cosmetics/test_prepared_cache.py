@@ -2,6 +2,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+import prepared_cache
 from prepared_cache import PreparedCache
 
 
@@ -39,6 +40,39 @@ class CacheTests(unittest.TestCase):
         self.assertFalse(self.cache.load(self.output, ['a.upk']))
         (self.cache.path/'manifest.json').unlink()
         self.assertFalse(self.cache.load(self.output, ['a.upk','b.upk']))
+
+
+class IdentityTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(); self.addCleanup(self.temp.cleanup)
+        self.tools = Path(self.temp.name); (self.tools/'native-cosmetics').mkdir(); (self.tools/'CarColorsRuntime').mkdir()
+        self.builder = self.tools/'native-cosmetics/native_avatar.py'; self.builder.write_bytes(b'a = 1\nb = 2\n')
+        (self.tools/'CarColorsRuntime/rl_upk_editor.py').write_bytes(b'x = 1\n')
+        self.before = prepared_cache.source_identity(self.tools)
+
+    def test_builder_change_gives_a_new_identity(self):
+        self.builder.write_bytes(b'a = 1\nb = 3\n')
+        self.assertNotEqual(self.before, prepared_cache.source_identity(self.tools))
+
+    def test_other_changes_keep_what_was_prepared(self):
+        self.builder.write_bytes(b'a = 1\r\nb = 2\r\n')
+        for name in ('engine_style.py', 'test_native_avatar.py', 'benchmark_wheel_camber.py'):
+            (self.tools/'native-cosmetics'/name).write_bytes(b'new = 1\n')
+        self.assertEqual(self.before, prepared_cache.source_identity(self.tools))
+
+    def frozen(self, text=None):
+        helper = self.tools/'helper.exe'; helper.write_bytes(b'program')
+        if text is not None: (self.tools/prepared_cache.IDENTITY_FILE).write_text(text, 'ascii')
+        with patch('prepared_cache._IMPL_HASH', None), patch('prepared_cache.__file__', str(self.tools/'prepared_cache.py')), \
+                patch.object(prepared_cache.sys, 'frozen', True, create=True), patch.object(prepared_cache.sys, 'executable', str(helper)):
+            return prepared_cache.implementation()
+
+    def test_packaged_helper_uses_its_source_identity(self):
+        self.assertEqual(self.frozen('ab'*32), 'ab'*32)
+
+    def test_packaged_helper_without_one_uses_the_program_itself(self):
+        program = prepared_cache.hashlib.sha256(b'program').hexdigest()
+        self.assertEqual(self.frozen(), program); self.assertEqual(self.frozen('damaged'), program)
 
 
 if __name__ == '__main__': unittest.main()

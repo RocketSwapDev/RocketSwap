@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "app/DiagnosticReporting.h"
 #include "backend/LaunchPreparation.h"
+#include "backend/LaunchProgress.h"
 #include "backend/LaunchSupport.h"
 #include "backend/SaveProfiles.h"
 #include "backend/SkippedFeature.h"
@@ -181,6 +182,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
         try { result=launchTask_.get(); }
         catch (...) { result={false,"Launch preparation stopped unexpectedly. Restart RocketSwap and retry. [RS-L01]"}; }
         launching_ = false;
+        backend::launchProgress.End(result.first);
         if (result.first) {
             lastLaunchError_.clear();
             launchLockedUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
@@ -280,10 +282,29 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 draw::TextWrappedHeight(type::Role::Body, copyWidth, detail.c_str());
             const float bodyHeight = stacked ? copyHeight + m.xl + actionHeight :
                 std::max(copyHeight, actionHeight);
-            const ImRect hero = TakeTop(area, std::ceil(bodyHeight + m.x3l * 2.0f));
+            // The launch step and its bar, until the game opens.
+            auto progress = launching_ ? backend::launchProgress.Now() : backend::LaunchProgress::View{};
+            if (!launching_ && gameStartWatch_) progress = {true, "Waiting for Rocket League to open", 1.0f};
+            const float barHeight = std::round(6.0f * scale);
+            const float progressHeight = progress.active ? m.xl + type::LineHeight(type::Role::Secondary) + m.sm + barHeight : 0.0f;
+            const ImRect hero = TakeTop(area, std::ceil(bodyHeight + progressHeight + m.x3l * 2.0f));
             ImDrawList* dl = ImGui::GetWindowDrawList();
             draw::Panel(dl, hero, c.surfaceRaised, c.border, m.radiusXl);
-            const ImRect inner = Inset(hero, m.x3l);
+            ImRect inner = Inset(hero, m.x3l);
+            if (progress.active) {
+                const ImRect bar(inner.Min.x, inner.Max.y - barHeight, inner.Max.x, inner.Max.y);
+                const ImRect line(inner.Min.x, bar.Min.y - m.sm - type::LineHeight(type::Role::Secondary), inner.Max.x, bar.Min.y - m.sm);
+                const std::string percent = launching_ ? std::to_string(static_cast<int>(progress.fraction * 100.0f)) + "%" : std::string{};
+                const float percentWidth = draw::TextSize(type::Role::Secondary, percent.c_str()).x;
+                draw::TextIn(dl, type::Role::Secondary, ImRect(line.Min, ImVec2(line.Max.x - percentWidth - m.md, line.Max.y)),
+                             c.textPrimary, app::Tr(progress.text.c_str()));
+                draw::TextIn(dl, type::Role::Secondary, ImRect(ImVec2(line.Max.x - percentWidth, line.Min.y), line.Max),
+                             c.textSecondary, percent.c_str());
+                dl->AddRectFilled(bar.Min, bar.Max, c.border, barHeight * 0.5f);
+                dl->AddRectFilled(bar.Min, ImVec2(bar.Min.x + std::max(barHeight, bar.GetWidth() * progress.fraction), bar.Max.y),
+                                  c.accent, barHeight * 0.5f);
+                inner.Max.y -= progressHeight;
+            }
             ImRect action = stacked ? LeftCenter(inner, ImVec2(actionWidth, actionHeight)) :
                 RightCenter(inner, ImVec2(actionWidth, actionHeight));
             if (stacked) action = Offset(action, 0.0f, inner.Max.y - action.Max.y);
@@ -335,6 +356,16 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 const bool launchWithJoyToKey = launcher->JoyToKeyInstalled() &&
                                                 launcher->JoyToKeyEnabled();
                 launching_ = true;
+                {
+                    namespace step = backend::launch_step;
+                    std::vector<backend::LaunchProgress::Step> steps{{step::Files, 2.0}, {step::Lobby, 12.0}, {step::Cars, 1.0},
+                        {step::Effects, 9.0}, {step::Maps, 1.0}, {step::Items, 6.0}, {step::Menu, 20.0}};
+                    if (backend::LoadEngineStyle().enabled) steps.push_back({step::Style, 12.0});
+                    steps.push_back({step::Start, 2.0});
+                    wchar_t local[MAX_PATH]{};
+                    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+                    backend::launchProgress.Begin(std::move(steps), std::filesystem::path(local) / L"RocketSwapRS/launch-times.txt");
+                }
                 // Reports raised while this launch runs share one attempt ID.
                 diagnosticAttempt_ = app::BeginDiagnosticAttempt();
                 failureReported_=std::make_shared<std::atomic_bool>(false);const auto failureReported=failureReported_;
@@ -393,6 +424,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                                 }
                             }
                             if (!recoveredGlow.first) return recoveredGlow;
+                            backend::launchProgress.Start(backend::launch_step::Lobby);
                             const auto underglow = backend::PrepareNativeUnderglow(std::filesystem::u8path(*gameRoot), assets);
                             if (!underglow.first) return underglow;
                             // Game files that are not a verified version (a car changed by
@@ -408,12 +440,15 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                                 else
                                     LogWarningDetailed("Underglow & Camber", skipped->message, skipped->detail);
                             }
+                            backend::launchProgress.Start(backend::launch_step::Cars);
                             const auto colors = backend::PrepareCarColors(*gameRoot, assets);
                             if (!colors.first) return colors;
                             const auto wheelTrim = backend::PrepareWheelTrim(std::filesystem::u8path(*gameRoot), assets);
                             if (!wheelTrim.first) return wheelTrim;
+                            backend::launchProgress.Start(backend::launch_step::Effects);
                             const auto appearance = backend::PrepareAppearance(std::filesystem::u8path(*gameRoot), assets);
                             if (!appearance.first) return appearance;
+                            backend::launchProgress.Start(backend::launch_step::Maps);
                             const auto customCars = backend::PrepareCustomCars(std::filesystem::u8path(*gameRoot), assets);
                             if (!customCars.first) return customCars;
                             const auto matchMap = backend::PrepareMatchMap(std::filesystem::u8path(*gameRoot), assets);
@@ -421,6 +456,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // Applied last on TAGame.upk, so it is restored first.
                             const auto aerialTrainer = backend::PrepareAerialTrainer(std::filesystem::u8path(*gameRoot), assets);
                             if (!aerialTrainer.first) return aerialTrainer;
+                            backend::launchProgress.Start(backend::launch_step::Items);
                             if (!swaps->ApplyEquipped()) return std::make_pair(false,
                                 std::string("Items and titles could not be prepared: ") + swaps->LastError());
                             auto session = backend::PrepareRuntimeSession();

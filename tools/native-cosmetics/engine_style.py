@@ -1,4 +1,4 @@
-"""UE6 Style: taller arena grass and film colors inside the stock UE3 game files.
+"""UE6 Style: taller arena grass, plainer pitches and film colors inside the stock UE3 game files.
 
 Every edit keeps the package's size and layout. Only the compressed 128 KB blocks
 that hold an edited value are rewritten, each to exactly its original length, so a
@@ -6,13 +6,13 @@ launch touches a few megabytes instead of two gigabytes of arenas and a restore
 writes the same small ranges back.
 """
 from pathlib import Path
-from concurrent.futures import ProcessPoolExecutor
-import bisect,hashlib,json,math,os,re,struct,subprocess,sys,time,uuid,zlib
+from concurrent.futures import ProcessPoolExecutor,as_completed
+import array,bisect,hashlib,json,math,os,re,statistics,struct,subprocess,sys,time,uuid,zlib
 import rl_upk_editor as editor
 import native_avatar as avatar
 
 KIND='engineStyle'
-VERSION=1
+VERSION=2
 BLOCK_HEADER=16
 STOCK_HEIGHT=8.0            # every stock grass strip runs from 0 to 8 units
 MAX_HEIGHT=40.0
@@ -28,7 +28,7 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 def config(raw):
     result=dict(enabled=raw.get('enabled',False),grass=raw.get('grass',True),colors=raw.get('colors',True))
     if any(type(value) is not bool for value in result.values()):raise ValueError('Invalid UE6 Style settings.')
-    for key,default,low,high in (('height',20,STOCK_HEIGHT,MAX_HEIGHT),('distance',6000,512,20000)):
+    for key,default,low,high in (('grassHeight',15,STOCK_HEIGHT,MAX_HEIGHT),('distance',6000,512,20000)):
         value=raw.get(key,default)
         if type(value) not in (int,float) or not math.isfinite(value) or not low<=value<=high:
             raise ValueError('Invalid UE6 Style grass setting.')
@@ -84,9 +84,22 @@ class Package:
             self.tables=editor.parse_decrypted_package_bytes(str(self.path),
                 bytes(prefix)+plain[:summary.depends_offset-summary.name_offset])
         except BaseException:self.stream.close();raise
-        self.names={};self.loaded={};self.edits={}
+        self.names={};self.loaded={};self.header=(summary.name_offset,plain,encrypted,key)
         for index,entry in enumerate(self.tables.names):self.names.setdefault(entry.name,index)
     def close(self):self.stream.close()
+    def rename(self,old,new):
+        """File ranges that give a name of the same length another text."""
+        start,plain,encrypted,key=self.header;size=len(old)+1
+        if len(new)!=len(old) or new in self.names:raise ValueError('The name table is not supported.')
+        entry=struct.pack('<i',size)+old.encode('ascii')+b'\0';at=plain.find(entry)
+        if at<0 or plain.find(entry,at+1)>=0:raise ValueError('The name table is not supported.')
+        at+=4;edited=bytearray(plain);edited[at:at+size-1]=new.encode('ascii')
+        # The header is encrypted in separate 16-byte blocks, so only these change.
+        low=at//16*16;high=-(-(at+size)//16)*16
+        after=editor.DecryptionProvider.encrypt_ecb(key,bytes(edited[low:high]))
+        if editor.DecryptionProvider.decrypt_ecb(key,after)!=bytes(edited[low:high]):raise ValueError('The name table failed verification.')
+        self.names[new]=self.names.pop(old)
+        return [(start+low,bytes(encrypted[low:high]),after)]
     def name(self,text):return struct.pack('<ii',self.names[text],0)
     def path_of(self,export):return self.tables.resolve_object_path(export.table_index+1)
     def chunk(self,index):
@@ -207,13 +220,141 @@ def grass_mesh(data,height):
                               (at+20,struct.pack('<2f',(top-low)/2,box[6]+height-STOCK_HEIGHT))]
     return None
 
+# Pitches with light and dark squares painted into their texture. Seen from the air the
+# tall grass is hidden and only the squares would be left. Each row is the texture's name,
+# the grid (period, start and width of a stripe, as a part of the texture's width) and
+# whether the squares cover the whole pitch or only shapes on it.
+SQUARES=((re.compile(r'FieldSkin_Park_|FieldPattern_(Classic|LongField)'),(1/4,1/16,1/8),True),
+         (re.compile(r'FieldSkin_DFHRace_'),(1/8,0.,1/16),True),
+         (re.compile(r'FieldSkin_Utopia_'),(2/31,1/62,1/31),False),
+         (re.compile(r'FieldSkin_FutureGrid_1x1_D$'),(1/12,19.33/1024,47/1024),False))
+SOFTEN=.9                   # how much of the squares goes away
+SOFTEN_SHAPES=.72           # less where the same colors also draw the shapes
+CELLS=256                   # the squares are measured on a picture of this many 4x4 blocks
+
+def mips(data,width,height):
+    """(width, height, offset) of every stored DXT5 picture, largest first."""
+    found=[];at=0
+    while width>=8 and height>=8:
+        size=width*height;head=struct.pack('<ii',size,size);tail=struct.pack('<ii',width,height);at=data.find(head,at)
+        # Each one follows its size, written twice, and ends with its dimensions.
+        while at>=0 and data[at+8+size:at+16+size]!=tail:at=data.find(head,at+1)
+        if at<0:break
+        found.append((width,height,at+8));at+=8+size;width//=2;height//=2
+    return found
+
+def stripes(count,grid):
+    period,start,width=grid
+    return [((i+.5)/count-start)%period<width for i in range(count)]
+
+def light(color):return .299*(color>>11)/31+.587*(color>>5&63)/63+.114*(color&31)/31
+
+def scaled(color,factor):
+    return (min(31,int((color>>11)*factor+.5))<<11|min(63,int((color>>5&63)*factor+.5))<<5|
+            min(31,int((color&31)*factor+.5)))
+
+def brightness(block):
+    """Log brightness of every 4x4 block, from its two stored colors."""
+    values=array.array('H',block);known={c:light(c) for c in set(values)}
+    return [math.log(.004+(known[values[i]]+known[values[i+1]])/2) for i in range(4,len(values),8)]
+
+def square_steps(light,size,grid):
+    """How much brighter a stripe is than its neighbor, across and down the pitch."""
+    lit=stripes(size,grid);edges=[i for i in range(3,size-3) if lit[i]!=lit[i-1]];steps=[]
+    for along,across in ((1,size),(size,1)):
+        found=[]
+        for edge in edges:
+            sign=.5 if lit[edge] else -.5
+            for line in range(0,size,2):
+                at=edge*along+line*across
+                found.append(sign*(light[at+along]+light[at+2*along]-light[at-2*along]-light[at-3*along]))
+        # Lines and plain ground are left out here.
+        found=[v for v in found if .04<abs(v)<.6];up=[v for v in found if v>0];down=[v for v in found if v<0]
+        side=up if len(up)>=len(down) else down
+        steps.append(statistics.median(side) if len(side)>=size else 0.)
+    return steps
+
+def soften(block,width,height,grid,steps):
+    """One DXT5 picture with its squares evened out. Lines and grass detail stay."""
+    values=array.array('H',block);across=width//4;down=height//4;tables=[{} for _ in range(4)]
+    lit_x=stripes(across,grid);lit_y=stripes(down,grid)
+    factor=[math.exp(-SOFTEN*(steps[0]*((i&1)-.5)+steps[1]*((i>>1)-.5))) for i in range(4)]
+    for y in range(down):
+        at=y*across*8+4
+        for x in range(across):
+            kind=lit_x[x]+2*lit_y[y];table=tables[kind]
+            for i in (at,at+1):
+                color=values[i];new=table.get(color)
+                if new is None:new=table[color]=scaled(color,factor[kind])
+                values[i]=new
+            at+=8
+    return values.tobytes()
+
+def surroundings(values,size,reach):
+    """The average of the square around every value."""
+    w=size+1;total=[0.]*(w*w)
+    for y in range(size):
+        run=0.
+        for x in range(size):run+=values[y*size+x];total[(y+1)*w+x+1]=total[y*w+x+1]+run
+    result=[0.]*(size*size)
+    for y in range(size):
+        a=max(0,y-reach);b=min(size,y+reach)
+        for x in range(size):
+            c=max(0,x-reach);d=min(size,x+reach)
+            result[y*size+x]=(total[b*w+d]-total[a*w+d]-total[b*w+c]+total[a*w+c])/((b-a)*(d-c))
+    return result
+
+def soften_shapes(block,width,height,around):
+    """One DXT5 picture with every color moved toward its surroundings, except lines."""
+    values=array.array('H',block);across=width//4;down=height//4;tables={}
+    def made(color,level):
+        step=math.log(.004+light(color))-level/16
+        return scaled(color,math.exp(-SOFTEN_SHAPES*max(step,-.45))) if step<.38 else None
+    for y in range(down):
+        at=y*across*8+4;row=(2*y+1)*CELLS//(2*down)*CELLS
+        for x in range(across):
+            level=around[row+(2*x+1)*CELLS//(2*across)];table=tables.setdefault(level,{})
+            one,two=values[at],values[at+1]
+            if one not in table:table[one]=made(one,level)
+            if two not in table:table[two]=made(two,level)
+            one,two=table[one],table[two]
+            if one is not None and two is not None:values[at]=one;values[at+1]=two
+            at+=8
+    return values.tobytes()
+
+def pitch_edits(package):
+    """Edits that even out the painted squares of every pitch texture in the package."""
+    tables=package.tables;edits=[]
+    for export in tables.exports:
+        if tables.export_class_name(export)!='Texture2D':continue
+        name=tables.resolve_name(export.object_name);found=next((row for row in SQUARES if row[0].match(name)),None)
+        if found is None:continue
+        _,grid,whole=found
+        data=package.data(export);found=properties(package,export,data[:2048])   # settings come before the pictures
+        kind=tables.names[struct.unpack_from('<i',data,found['Format'].value_offset)[0]].name if 'Format' in found else ''
+        size=struct.unpack_from('<i',data,found['SizeX'].value_offset)[0] if 'SizeX' in found else 0
+        if kind!='PF_DXT5' or size<4*CELLS or 'SizeY' not in found or struct.unpack_from('<i',data,found['SizeY'].value_offset)[0]!=size:continue
+        pictures=mips(data,size,size);measure=next((at for w,_,at in pictures if w==4*CELLS),None)
+        if measure is None:continue
+        dark=brightness(data[measure:measure+16*CELLS*CELLS])
+        if whole:steps=square_steps(dark,CELLS,grid)
+        else:
+            reach=round(CELLS*grid[0]/2);around=surroundings(surroundings(dark,CELLS,reach),CELLS,reach)
+            steps=(1,);around=[round(16*v) for v in around]
+        if not any(steps):continue
+        for w,h,at in pictures:
+            if w*grid[2]<4:break    # a square is smaller than one block here
+            picture=data[at:at+w*h]
+            edits.append((export.serial_offset+at,soften(picture,w,h,grid,steps) if whole else soften_shapes(picture,w,h,around)))
+    return edits
+
 def grass_edits(package,settings):
     """Edits for every grass mesh and every place that draws one."""
     tables=package.tables;edits=[];meshes=[]
     for export in tables.exports:
         if tables.export_class_name(export)!='StaticMesh':continue
         if 'grass' not in tables.resolve_name(export.object_name).lower():continue
-        found=grass_mesh(package.data(export),settings['height'])
+        found=grass_mesh(package.data(export),settings['grassHeight'])
         if found is None:continue
         meshes.append(export.table_index+1);edits+=[(export.serial_offset+at,data) for at,data in found]
     if not meshes or 'MaxDrawDistance' not in package.names:return edits
@@ -233,13 +374,13 @@ def grass_edits(package,settings):
                 edits.append((export.serial_offset+at+len(limit),struct.pack('<f',settings['distance'])))
     return edits
 
-def properties(package,export):
+def properties(package,export,data=None):
     return {item.name:item for item in editor.parse_serialized_properties(
-        Single(package,export),export,None)}
+        Single(package,export,data),export,None)}
 
 class Single:
     """Lets the shared property reader look at one object without the whole package."""
-    def __init__(self,package,export):self._tables=package.tables;self._data=package.data(export)
+    def __init__(self,package,export,data=None):self._tables=package.tables;self._data=package.data(export) if data is None else data
     def object_data(self,export):return self._data
     def __getattr__(self,name):return getattr(self._tables,name)
 
@@ -255,34 +396,54 @@ def put(package,export,values):
 
 SHADING=dict(OcclusionScale=7.,MinOcclusion=.2,OcclusionQuality='AO_High')
 # With world settings off, the filter's own values count. They keep the field in
-# focus and glow less from grass and walls than the arenas' defaults.
+# focus, and only light that is brighter than white (2, like the arenas) glows.
 GRADE=dict(bUseWorldSettings=False,TonemapperType='Tonemapper_Filmic',SceneDesaturation=.04,MinBlurAmount=0.,
-           MaxFarBlurAmount=.3,BloomWeightSmall=.35,BloomWeightMedium=.45,BloomWeightLarge=.55)
+           MaxFarBlurAmount=.3,BloomWeightSmall=.25,BloomWeightMedium=.3,BloomWeightLarge=.35)
+BLOOM_THRESHOLD=2.
 COOL_SHADOWS=(.012,.006,-.012)
+# The engine's own value is .8, which turns everything above 80% into plain white.
+HIGHLIGHTS=(.9,.9,.9)
+# Startup.upk has no name for that setting. This one belongs to an empty test filter
+# that nothing uses, and is just as long.
+SPARE_NAME='TestPostProcess'
 # Positions of the boxes in Psyonix's editor. The game ignores them, which leaves
 # room for values this filter doesn't store.
 EDITOR_ONLY=('NodePosY','NodePosX','DrawWidth','DrawHeight','OutDrawY','InDrawY')
 
 def color_edits(package):
+    """Edits for the shared color filter, and the file ranges of one renamed name."""
+    renamed=package.rename(SPARE_NAME,'SceneHighLights')
     exports={package.path_of(e):e for e in package.tables.exports if package.path_of(e).startswith(FILTER)}
     shading=exports[FILTER+'AmbientOcclusionEffect_1'];grade=exports[FILTER+'UberPostProcessEffect']
     first,_=put(package,shading,SHADING);second,found=put(package,grade,GRADE)
+    # The filmic look has no use for the toe, so its place holds the glow limit.
+    toe=found['TonemapperToeFactor'];start=grade.serial_offset
+    glow=[(start+toe.tag_offset,package.name('BloomThreshold')),(start+toe.value_offset,struct.pack('<f',BLOOM_THRESHOLD))]
     spare=[found[key] for key in EDITOR_ONLY]
-    if any(b.tag_offset-a.tag_offset!=28 for a,b in zip(spare,spare[1:])):raise ValueError('The color filter layout is not supported.')
+    if toe.value_offset-toe.tag_offset!=24 or any(b.tag_offset-a.tag_offset!=28 for a,b in zip(spare,spare[1:])):
+        raise ValueError('The color filter layout is not supported.')
     enum=next(n for n in package.names if n.startswith('E') and n.endswith('DOFQuality'))
-    fill=(package.name('SceneShadows')+package.name('StructProperty')+struct.pack('<ii',12,0)+package.name('Vector')+
-          struct.pack('<3f',*COOL_SHADOWS)+
-          package.name('DepthOfFieldQuality')+package.name('ByteProperty')+struct.pack('<ii',8,0)+package.name(enum)+
-          package.name('DOFQuality_High'))
-    if len(fill)!=3*28:raise ValueError('The color filter layout is not supported.')
-    return first+second+[(grade.serial_offset+spare[0].tag_offset,fill)]
+    def vector(name,values):
+        return (package.name(name)+package.name('StructProperty')+struct.pack('<ii',12,0)+package.name('Vector')+
+                struct.pack('<3f',*values))
+    sharp=(package.name('DepthOfFieldQuality')+package.name('ByteProperty')+struct.pack('<ii',8,0)+package.name(enum)+
+           package.name('DOFQuality_High'))
+    # Written twice, because the six boxes have to be filled exactly.
+    fill=vector('SceneShadows',COOL_SHADOWS)+vector('SceneHighLights',HIGHLIGHTS)+2*sharp
+    if len(fill)!=6*28:raise ValueError('The color filter layout is not supported.')
+    return first+second+glow+[(start+spare[0].tag_offset,fill)],renamed
 
 def build(path,keys,settings):
     """Changed (offset, before, after) ranges for one package, or None when an edit doesn't fit."""
-    package=Package(path,editor.DecryptionProvider(str(keys)))
+    package=Package(path,editor.DecryptionProvider(str(keys)));edits=[];renamed=[]
     try:
-        edits=color_edits(package) if Path(path).name.lower()=='startup.upk' else grass_edits(package,settings)
-        return package.changes(edits)
+        if settings['grass']:edits+=pitch_edits(package)
+        if Path(path).name.lower()!='startup.upk':
+            if settings['grass'] and settings['grassHeight']>STOCK_HEIGHT:edits+=grass_edits(package,settings)
+        elif settings['colors']:
+            colors,renamed=color_edits(package);edits+=colors
+        ranges=package.changes(edits)
+        return None if ranges is None else renamed+ranges
     finally:package.close()
 
 # ---- prepared edits ----------------------------------------------------------
@@ -296,7 +457,7 @@ def identity(path):
 
 def recipe(path,settings,keys):
     size,start=identity(path)
-    look={} if path.name.lower()=='startup.upk' else {k:settings[k] for k in ('height','distance')}
+    look={k:settings[k] for k in (('grass','colors') if path.name.lower()=='startup.upk' else ('grass','grassHeight','distance'))}
     code=sha(Path(__file__).read_bytes()) if Path(__file__).is_file() else 'frozen'
     return sha(json.dumps([VERSION,code,path.name.lower(),size,start,look,sha(Path(keys).read_bytes())],sort_keys=True).encode())
 
@@ -335,17 +496,28 @@ def _resolve(job):return resolve(*job)
 
 def targets(cooked,settings):
     files=[]
-    if settings['grass'] and settings['height']>STOCK_HEIGHT:
+    if settings['grass']:
         files+=[p for p in sorted(cooked.iterdir()) if p.suffix.lower()=='.upk' and
                 (ARENA.search(p.stem) and not p.stem.lower().startswith('menu_') or p.name.startswith('rs_lobby_'))]
-    if settings['colors']:files.append(cooked/'Startup.upk')
+    files.append(cooked/'Startup.upk')   # the color filter, and the DFH Stadium pitch
     return [p for p in files if p.is_file() and not p.is_symlink() and NAME.fullmatch(p.name)]
 
-def resolve_all(files,settings,keys,cache):
-    jobs=[(str(p),settings,str(keys),str(cache)) for p in files]
+def resolve_all(files,settings,keys,cache,done=lambda count:None):
+    # The biggest files first, so the last one doesn't keep everyone waiting.
+    files=sorted(files,key=lambda p:-p.stat().st_size)
+    jobs=[(str(p),settings,str(keys),str(cache)) for p in files];results=[]
     workers=min(6,max(1,(os.cpu_count() or 2)-1),len(jobs))
-    if workers<2:return [_resolve(job) for job in jobs]
-    with ProcessPoolExecutor(workers) as pool:return list(pool.map(_resolve,jobs,chunksize=2))
+    if workers<2:
+        for job in jobs:results.append(_resolve(job));done(len(results))
+        return results
+    with ProcessPoolExecutor(workers) as pool:
+        for future in as_completed([pool.submit(_resolve,job) for job in jobs]):results.append(future.result());done(len(results))
+    return sorted(results,key=lambda row:row['name'].lower())
+
+def report(state,done,total):
+    """Progress for the Launch page. It is only shown, so a failed write doesn't matter."""
+    try:(Path(state)/'progress.txt').write_text('%d %d'%(done,total),'ascii')
+    except OSError:pass
 
 # ---- apply and restore -------------------------------------------------------
 
@@ -413,7 +585,9 @@ def prepare(args):
     cooked=(args.game/'TAGame/CookedPCConsole').resolve()
     cache=state/'prepared';backups=state/'backups'
     cache.mkdir(parents=True,exist_ok=True);backups.mkdir(exist_ok=True)
-    files=targets(cooked,settings);results=resolve_all(files,settings,args.keys,cache)
+    # Finding the edits and writing them each count as one step per file.
+    files=targets(cooked,settings);total=2*len(files);report(state,0,total)
+    results=resolve_all(files,settings,args.keys,cache,lambda count:report(state,count,total))
     problems=[r for r in results if 'error' in r];ready=[r for r in results if r.get('count')]
     prune(cache,{r['cache'] for r in results if 'cache' in r})
     notice=''
@@ -438,8 +612,8 @@ def prepare(args):
     else:watcher.terminate();raise ValueError('UE6 Style recovery did not become ready.')
     avatar.atomic(state/'session.json',json.dumps(dict(kind=KIND,cooked=str(cooked),token=token,watcher=watcher.pid,files=records)).encode())
     try:
-        for path,ranges in work:
-            avatar.closed()
+        for number,(path,ranges) in enumerate(work):
+            avatar.closed();report(state,total-len(work)+number,total)
             with path.open('rb') as stream:
                 for offset,before,_ in ranges:
                     stream.seek(offset)
@@ -451,5 +625,5 @@ def prepare(args):
                     if stream.read(len(after))!=after:raise ValueError('An installed arena failed verification: '+path.name)
     except Exception:avatar.restore_coordinated(state,token);raise
     arenas=sum(r['name'].lower()!='startup.upk' for r in ready)
-    return ('UE6 Style prepared. arenas='+str(arenas)+' colors='+('1' if len(ready)>arenas else '0')+notice+
+    return ('UE6 Style prepared. arenas='+str(arenas)+' colors='+('1' if settings['colors'] and len(ready)>arenas else '0')+notice+
             ' Originals restore after game exit.')

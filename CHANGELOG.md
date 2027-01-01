@@ -1,7 +1,9 @@
 # Unreleased
 
-- Added an **Unreal Engine** page: keep the normal look (**Unreal Engine 3**) or switch to the experimental **UE6 Style**, with tall 3D grass in 3 heights, film colors and deeper shadows. The game still runs on Unreal Engine 3, and your original files come back after you close it. A few arenas keep their normal grass or colors.
+- Added an **Unreal Engine** page: keep the normal look (**Unreal Engine 3**) or switch to the experimental **UE6 Style**, with tall 3D grass in 3 heights, film colors, deeper shadows and softer painted squares on some pitches. The game still runs on Unreal Engine 3, and your original files come back after you close it. A few arenas keep their normal grass or colors.
 - RocketSwap can **max out your graphics** before launching with UE6 Style. **Unreal Engine 3** and **UE6 Style** each keep their own graphics settings, so your normal ones come back when you switch. Your original settings are backed up first, and **Restore** puts them back. **Settings -> Performance** also has a new **High quality shaders** option, which **Ultra** turns on.
+- The **Launch** page now shows a progress bar with the current step while RocketSwap prepares your game. It learns how long each step takes on your PC.
+- Launching after a RocketSwap update is faster when the update doesn't change how your files are prepared. Before, every update prepared everything again.
 - RocketSwap now reads who is wearing a title from a file instead of asking its server each time, which means much less server traffic. Your own title still changes right away. Another player's title can take about 1.5 minutes longer to appear, change or disappear.
 - Fixed **Restore** and the next launch putting an older `TAGame.upk` back over the new one when a December Rocket League update installed while item swaps were still active, for example after a crash.
 - Error reports for a skipped start screen (`RS-L02`) now include the reason, so we can find the cause.

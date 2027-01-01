@@ -35,6 +35,7 @@
 #include "backend/InventoryErrors.h"
 #include "backend/LaunchSupport.h"
 #include "backend/LaunchPreparation.h"
+#include "backend/LaunchProgress.h"
 #include "backend/NameHelperStart.h"
 #include "backend/LauncherSelection.h"
 #include "backend/SaveProfiles.h"
@@ -3656,6 +3657,7 @@ public:
             lastError_ = "Rocket League's game folder was not found. Select its folder in Settings before launching. [RS-F02]";
             return false;
         }
+        launchProgress.Start(launch_step::Menu);
         // UE6 Style is applied on top of everything else, so undo it first.
         const auto styleRecovery = RestoreEngineStyle(ExecutableFolder() / L"assets");
         if (!styleRecovery.first) { lastError_ = styleRecovery.second; return false; }
@@ -3767,9 +3769,12 @@ public:
             bool& rollback;
             ~StyleGuard() { if (rollback) RestoreEngineStyle(ExecutableFolder() / L"assets"); }
         } styleGuard{rollbackStyle};
-        if (LoadEngineStyle().enabled)
+        if (LoadEngineStyle().enabled) {
+            launchProgress.Start(launch_step::Style);
             rs::ui::LogInfo("UE6 Style", "Preparing the arenas. The first launch takes a bit longer.");
-        const auto style = PrepareEngineStyle(launchRoot, assetsRoot);
+        }
+        const auto style = PrepareEngineStyle(launchRoot, assetsRoot, [](float done) { launchProgress.Part(done); });
+        launchProgress.Start(launch_step::Start);
         if (!style.first || style.second.rfind("UE6 Style was not prepared", 0) == 0)
             rs::ui::LogWarningDetailed("UE6 Style",
                 "UE6 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);

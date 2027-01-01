@@ -136,13 +136,13 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Style options", note, width) + m.md), "UE6 Style options", note);
         struct Row { const char* title; const char* detail; };
         static constexpr Row rows[] = {
-            {"Tall 3D grass", "Only shows when Detail mode is High in the graphics settings below."},
-            {"Grass height", "Extra tall grass can hide part of low cars."},
+            {"Tall 3D grass", "Also softens the painted squares on some pitches. Needs Detail mode on High in the graphics settings below."},
+            {"Grass height", "Tall grass can hide part of low cars."},
             {"Film colors", "More contrast, deeper shadows and a softer glow."},
             {"Offer max graphics before launching", "Asks once per launch while your graphics aren't maxed out."},
         };
-        static const std::vector<std::string> heights{"Medium", "Tall", "Extra tall"};
-        static constexpr int units[] = {14, 20, 30};
+        static const std::vector<std::string> heights{"Short", "Medium", "Tall"};
+        static constexpr int units[] = {11, 15, 20};
         const float dropdownWidth = std::min(190.0f * scale, width * 0.42f);
         float total = 0.0f;
         for (const auto& row : rows) total += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
