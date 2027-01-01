@@ -37,18 +37,24 @@ public:
     // retried every frame.
     Texture Get(const std::string& path);
 
+    // A picture made at runtime and replaced often. `bgra` has premultiplied alpha.
+    Texture Update(const std::string& name, int width, int height, const std::vector<unsigned char>& bgra);
+
     // True once the file has been attempted, regardless of outcome.
     bool Attempted(const std::string& path) const;
 
     int loadedCount() const { return static_cast<int>(cache_.size()); }
 
 private:
+    struct Dynamic { ID3D11Texture2D* texture = nullptr; Texture view; };
     Texture Load(const std::string& path);
+    static void Release(Dynamic& picture);
 
     ID3D11Device* device_ = nullptr;
     bool comInitialized_ = false;
     std::unordered_map<std::string, Texture> cache_;
     std::vector<ID3D11ShaderResourceView*> views_;
+    std::unordered_map<std::string, Dynamic> dynamic_;
 };
 
 }  // namespace rs::platform

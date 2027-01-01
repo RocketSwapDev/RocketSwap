@@ -123,6 +123,7 @@ enum class Icon {
     CarSide,
     Rim,
     Infinity,
+    Music,
     COUNT_
 };
 

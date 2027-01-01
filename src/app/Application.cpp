@@ -6,6 +6,7 @@
 #include "backend/LaunchSupport.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/NowPlaying.h"
 #include "backend/UnlimitedFlips.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
@@ -45,6 +46,7 @@
 #include "ui/theme/Theme.h"
 #include "ui/theme/Typography.h"
 #include "app/GameFpsOverlay.h"
+#include "app/SpotifyOverlay.h"
 #include "app/Uninstall.h"
 #include "app/WorkshopOverlay.h"
 #include "app/LegacyMigration.h"
@@ -450,6 +452,7 @@ bool Application::Initialize() {
     std::string recoveryError;
     if (!backend::EnsureSessionRecovery(recoveryError)) ui::LogError("Session cleanup", recoveryError);
     GameFpsOverlay::Instance().Initialize(std::filesystem::u8path(assetsDir_));
+    SpotifyOverlay::Instance().Initialize(std::filesystem::u8path(assetsDir_));
     WorkshopOverlay::Instance().Initialize(std::filesystem::u8path(assetsDir_));
     LoadPreferences(state_.preferences);
     state_.inventoryLaunchPromptSeen = state_.preferences.ownedInventorySynced;
@@ -888,6 +891,7 @@ int Application::Run() {
         }
         ui::PollHelperErrors();
         GameFpsOverlay::Instance().Tick();
+        SpotifyOverlay::Instance().Tick();
         MonitorGameEvents();
         std::filesystem::path workshopCookedDir;
         bool workshopGameRunning = false;
@@ -979,6 +983,8 @@ void Application::Shutdown() {
     WorkshopOverlay::Instance().SetCatalog(nullptr);
     WorkshopOverlay::Instance().Shutdown();
     GameFpsOverlay::Instance().Shutdown();
+    SpotifyOverlay::Instance().Shutdown();
+    backend::NowPlayingReader::Instance().Shutdown();
     SavePreferences(state_.preferences, 20);
     shell_.Shutdown();
     if (imguiReady_) {

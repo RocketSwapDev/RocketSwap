@@ -671,6 +671,8 @@ const char* PathData(Icon icon) {
         case Icon::Infinity:
             return "M12 12c-2-2.67-4-4-6-4a4 4 0 0 0 0 8c2 0 4-1.33 6-4Z"
                    "M12 12c2 2.67 4 4 6 4a4 4 0 0 0 0-8c-2 0-4 1.33-6 4Z";
+        case Icon::Music:
+            return "M9 18V5l12-2v13M6 15a3 3 0 0 1 0 6a3 3 0 0 1 0-6ZM18 13a3 3 0 0 1 0 6a3 3 0 0 1 0-6Z";
         case Icon::Rim:
             return "M12 3a9 9 0 0 1 0 18a9 9 0 0 1 0-18ZM12 12V3M12 12l8.56-2.78M12 12l5.29 7.28M12 12l-5.29 7.28M12 12l-8.56-2.78";
         case Icon::Headlight:

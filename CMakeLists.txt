@@ -179,6 +179,17 @@ target_include_directories(RocketSwapOverlayContracts PRIVATE
 target_compile_definitions(RocketSwapOverlayContracts PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 set_target_properties(RocketSwapOverlayContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# Spotify overlay settings, song times, cover colors and card drawing. Run with
+# the assets/fonts folder as the argument.
+add_executable(RocketSwapSpotifyOverlayContracts EXCLUDE_FROM_ALL tools/spotify-overlay-test.cpp src/app/SpotifyCard.cpp)
+target_include_directories(RocketSwapSpotifyOverlayContracts PRIVATE src third_party/json/single_include)
+target_compile_definitions(RocketSwapSpotifyOverlayContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(RocketSwapSpotifyOverlayContracts PRIVATE d2d1 dwrite windowscodecs ole32)
+if(MSVC)
+    target_compile_options(RocketSwapSpotifyOverlayContracts PRIVATE /W4 /UNDEBUG /utf-8)
+endif()
+set_target_properties(RocketSwapSpotifyOverlayContracts PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 add_executable(RocketSwapUpdateBootstrap WIN32
     "${CMAKE_CURRENT_SOURCE_DIR}/tools/update-bootstrap/main.cpp")
 set_target_properties(RocketSwapUpdateBootstrap PROPERTIES OUTPUT_NAME "RocketSwap.UpdateBootstrap")
@@ -269,6 +280,7 @@ target_link_libraries(RocketSwap PRIVATE dbghelp)
 target_link_libraries(RocketSwap PRIVATE xinput9_1_0)
 target_link_libraries(RocketSwap PRIVATE winmm)
 target_link_libraries(RocketSwap PRIVATE mfplat mfreadwrite mfuuid)
+target_link_libraries(RocketSwap PRIVATE d2d1 dwrite runtimeobject)  # Spotify overlay
 
 # The live game bridge is the local channel the in-game menus poll for lobby,
 # appearance, Instant Suite, invite and name changes.
