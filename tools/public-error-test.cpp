@@ -109,6 +109,14 @@ int main() {
     if (rs::backend::ReadSkippedFeature("Headlights and cosmetic credits prepared. Originals restore after game exit.") ||
         rs::backend::ReadSkippedFeature("Failed\nwithout a notice"))
         throw std::runtime_error("A result without an RS-P05 notice is not a skipped feature");
+    // Match Map: a damaged arena stops the launch, so the message names the
+    // feature and the fix instead of saying other features still work.
+    const auto arena = rs::ui::PublicError("Match Map could not read the selected arena package (Stadium_P.upk) because it appears "
+        "damaged or modified. Verify game files in Epic or Steam, then retry. [RS-P05]");
+    if (arena.find("Match Map could not read") != 0 || arena.find("Verify game files") == std::string::npos ||
+        arena.find("[RS-P05]") == std::string::npos || arena.find("still work") != std::string::npos ||
+        arena.find("Stadium_P") != std::string::npos || rs::ui::PublicError(arena) != arena)
+        throw std::runtime_error("Match Map RS-P05 message mapped incorrectly: " + arena);
     const std::string safe = "Close Rocket League before launching.";
     if (rs::ui::PublicError(safe) != safe) throw std::runtime_error("Actionable error changed");
     if (rs::ui::PublicError(safe + "\nTechnical cause:\nSystem.IOException: C:\\private-user\\file") != safe)

@@ -70,6 +70,9 @@ inline std::string PublicError(const std::string& input) {
         return kLocalTlsGame;
     }
     if(lower.find("[rs-p05]")!=std::string::npos){
+        // The launch stops here, so this is not one of the skipped feature notices.
+        if(lower.find("match map could not read")!=std::string::npos)
+            return "Match Map could not read the arena you picked because its game file is damaged or was changed. Verify game files in your launcher, then retry, or turn off Match Map. [RS-P05]";
         // Underglow / wheel camber skipped unverified game files. Package names
         // and hashes stay in the technical part for consented reports.
         if(lower.find("credits were skipped")!=std::string::npos)
