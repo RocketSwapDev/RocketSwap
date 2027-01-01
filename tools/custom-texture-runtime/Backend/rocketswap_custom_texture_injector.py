@@ -240,10 +240,25 @@ def tint_dxt_color_block(block: bytearray, color_offset: int, target: Tuple[int,
     old_four_color = color0 > color1
     tinted0 = rgb_to_rgb565(*tint_rgb(*rgb565_to_rgb(color0), target))
     tinted1 = rgb_to_rgb565(*tint_rgb(*rgb565_to_rgb(color1), target))
-    if old_four_color and tinted0 <= tinted1:
-        tinted0 = min(0xFFFF, tinted1 + 1)
-    elif not old_four_color and tinted0 > tinted1:
-        tinted0 = tinted1
+    # Only DXT1 uses endpoint order to select the transparent palette.
+    # DXT5 stores alpha separately and always interpolates four colors.
+    if color_offset == 0:
+        if old_four_color and tinted0 == tinted1:
+            # Quantization collapsed both colors. Select the exact tint everywhere
+            # and use an unused, distinct endpoint to keep the block opaque.
+            if tinted0:
+                tinted1 -= 1
+                block[4:8] = bytes(4)
+            else:
+                tinted0 = 1
+                block[4:8] = b"\x55" * 4
+        elif (tinted0 > tinted1) != old_four_color:
+            tinted0, tinted1 = tinted1, tinted0
+            # Swap selectors 0/1. Only four-color blocks also swap 2/3.
+            for i in range(4, 8):
+                selectors = block[i]
+                swap = 0x55 if old_four_color else (~(selectors >> 1) & 0x55)
+                block[i] = selectors ^ swap
     struct.pack_into("<HH", block, color_offset, tinted0, tinted1)
 
 
