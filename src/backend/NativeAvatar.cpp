@@ -65,8 +65,8 @@ std::pair<bool, std::string> Run(const std::filesystem::path& game,
     if (matchMap) command += L" --match-map";
     if (gameBridge && !restore) command += L" --developer-titles";  // starts the live game bridge
     if (!restore && !underglow && !ping && !inventory && !matchMap) {
-        // Rank Spoofer edits the Play menu after this step, so the picture
-        // leaves that one file stock instead of blocking the launch.
+        // Rank Spoofer edits the Play menu after this step when that menu cannot
+        // follow RocketSwap live, so it is then left stock instead of blocking the launch.
         std::ifstream rankConfig(Data() / L"rank-spoof.tsv");
         std::string rankLine;
         if (std::getline(rankConfig, rankLine) && RankDisplayRequested(rankLine)) command += L" --rank-display";
@@ -142,6 +142,18 @@ std::pair<bool, std::string> PrepareNativeAvatar(const std::filesystem::path& ga
 std::pair<bool, std::string> RestoreNativeAvatar(const std::filesystem::path& assets, const std::filesystem::path& game) {
     return Run(game, assets, true);
 }
+namespace {
+bool SessionFlag(const char* name) {
+    try {
+        std::ifstream input(Data() / L"NativeAvatar/session.json");
+        if (!input) return false;
+        Json session; input >> session;
+        return session.value(name, false);
+    } catch (...) { return false; }
+}
+}
+bool LiveRanksPrepared() { return SessionFlag("liveRanks"); }
+bool LiveRewardsPrepared() { return SessionFlag("liveRewards"); }
 InstantSuiteSettings LoadInstantSuite() {
     InstantSuiteSettings settings;
     try {

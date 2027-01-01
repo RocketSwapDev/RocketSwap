@@ -50,9 +50,9 @@ enum class PageId {
 struct Preferences {
     // Four authored dark presets share the same component system; arbitrary
     // accent/surface editing stays disabled so contrast remains intentional.
-    std::string accentId = "lavender";
+    std::string accentId = "white";
     std::string customFontPath;
-    theme::Surface surface = theme::Surface::Midnight;
+    theme::Surface surface = theme::Surface::Onyx;
     int uiScaleIndex = 1;  // 0: 90%, 1: 100%, 2: 110%, 3: 125%
     int languageIndex = 0;
     int animatedBackground = 3;  // persisted index in AnimatedBackgroundNames()
@@ -67,6 +67,7 @@ struct Preferences {
     bool ownedInventorySynced = false;
 
     float ScaleFactor() const;
+    bool operator==(const Preferences&) const = default;
 };
 
 // ---------------------------------------------------------------------------

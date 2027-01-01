@@ -19,6 +19,8 @@ struct ScrollAreaOptions {
     // Fade content out at whichever edge it continues past, so a grid dissolves
     // into the page instead of being sliced by the region's boundary.
     bool fadeEdges = false;
+    // The wheel still scrolls when the bar is hidden.
+    bool showBar = true;
 };
 
 // Returns false when the region is fully clipped; End must still be called.

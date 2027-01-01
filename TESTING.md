@@ -18,7 +18,7 @@ How to check a change before it's merged: which tests to run, how to run them, h
 | Docs only | Nothing; check the links and the Markdown preview |
 | `src/update/`, `installer/`, `tools/sign-update.ps1` | `RocketSwapUpdateSignatureContracts`, `RocketSwapUpdateBootstrapContracts`, and the installer's `--self-test` |
 | Launch, game folder or launcher detection | `RocketSwapLaunchContracts`, `RocketSwapGameInstallContracts`, `RocketSwapEpicInstallContracts` |
-| Overlays or tracker | `RocketSwapOverlayContracts` |
+| Overlays or tracker | `RocketSwapOverlayContracts`, `RocketSwapSpotifyOverlayContracts` (pass it the `assets\fonts` folder) |
 | Quick Chat or controllers | `RocketSwapQuickChatContracts`, `RocketSwapQuickChatControllerContracts`, `RocketSwapControllerPollingContracts`, `RocketSwapControllerBindingsContracts` |
 | Instant Suite, underglow, wheel camber | `RocketSwapInstantSuiteContracts`, `RocketSwapUnderglowSettingsContracts`, and the Python tests in `tools/native-cosmetics` |
 | Presets | `RocketSwapBakkesPresetContracts`, `RocketSwapPaletteStoreContracts` |
@@ -82,6 +82,8 @@ cd tools\native-cosmetics
 $env:PYTHONPATH = "..\custom-texture-runtime\Backend;..\CarColorsRuntime"
 python -m unittest test_instant_suite test_developer_bridge test_match_map
 python -m unittest test_native_avatar.GameStateGuardTests
+python -m unittest test_rank_display
+node test_rank_display.cjs
 ```
 
 - Some tests are **skipped** when the game isn't installed at the default Epic path. That's expected; report them as skipped, not passed.

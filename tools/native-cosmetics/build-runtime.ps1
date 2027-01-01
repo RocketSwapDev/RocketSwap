@@ -37,6 +37,12 @@ $instantArgs+=(Join-Path $PSScriptRoot 'InstantSuite.as')
 Push-Location $compiler
 try { & $Java @instantArgs; if($LASTEXITCODE -ne 0){throw 'Instant Suite compilation failed'} }
 finally { Pop-Location }
+$rankArgs=@('-jar','asc.jar','-AS3','-strict','-optimize')
+Get-ChildItem -LiteralPath $compiler -Filter 'playerglobal-*.abc' | ForEach-Object {$rankArgs+=@('-import',$_.Name)}
+$rankArgs+=(Join-Path $PSScriptRoot 'RankDisplay.as')
+Push-Location $compiler
+try { & $Java @rankArgs; if($LASTEXITCODE -ne 0){throw 'Rank display compilation failed'} }
+finally { Pop-Location }
 Push-Location $root
 try {
     python -m PyInstaller --noconfirm --clean `

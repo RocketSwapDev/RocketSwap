@@ -1,4 +1,6 @@
 #include "ui/pages/RankSpoofingPage.h"
+#include "backend/LobbyAppearanceChanged.h"
+#include "backend/NativeAvatar.h"
 
 #include <algorithm>
 #include <array>
@@ -131,6 +133,7 @@ void RankSpoofingPage::Save() {
     std::ostringstream out;
     out << active << '\t' << playlist << '\t' << tier << '\t' << mmr << '\t' << reward << '\t' << wins;
     WriteAtomically(Local(L"rank-spoof.tsv"), out.str());
+    backend::NotifyLobbyAppearanceChanged();
 }
 
 bool RankSpoofingPage::Restore(PageContext& context) {
@@ -177,11 +180,20 @@ bool RankSpoofingPage::SaveRanks(const char* title, const std::string& body) {
     return true;
 }
 
+// Whether the open game follows changes right away. Read once a second, not every frame.
+void RankSpoofingPage::CheckLive(PageContext& context) {
+    if (ImGui::GetTime() < nextLiveCheck_) return;
+    nextLiveCheck_ = ImGui::GetTime() + 1.0;
+    const bool running = context.services.game->Status().running;
+    live_ = running && backend::LiveRanksPrepared();
+    liveRewards_ = running && backend::LiveRewardsPrepared();
+}
+
 void RankSpoofingPage::DrawSeasonRewards(const ImRect& content, PageContext& context) {
     const auto& c = theme::C(); const auto& m = theme::M();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##seasonRewards", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), 720.0f * theme::Active().scale());
+    ImRect area = NestedColumn(content.GetWidth());
     ImRect panel = TakeTop(area, 310.0f * theme::Active().scale()); Surface(panel);
     ImRect inner = Inset(panel, m.x3l, m.xxl); auto* dl = ImGui::GetWindowDrawList();
     draw::TextIn(dl, type::Role::Label, TakeTop(inner, type::LineHeight(type::Role::Label)), c.textPrimary, "Season reward level");
@@ -197,20 +209,27 @@ void RankSpoofingPage::DrawSeasonRewards(const ImRect& content, PageContext& con
     Dropdown("##rewardWins", TakeTop(inner, DropdownHeight()), winChoices, wins_, options);
     SkipTop(inner, m.xl);
     draw::TextWrapped(dl, type::Role::Secondary, inner.Min, inner.GetWidth(), c.textSecondary,
-                      "Local display only. Actual rewards and wins are unchanged. Save, then launch through RocketSwap.");
+                      liveRewards_ ? "Local display only. Actual rewards and wins are unchanged. Rocket League is open, so changes show right away."
+                                   : "Local display only. Actual rewards and wins are unchanged. Save, then launch through RocketSwap.");
     SkipTop(area, m.xl); ButtonOptions apply; apply.variant=ButtonVariant::Primary;
     ImRect rewardActions = TakeTop(area, ButtonHeight(apply.size));
     ImRect restoreReward = TakeLeft(rewardActions, 210.0f * theme::Active().scale());
     rewardActions.Min.x += m.lg;
     ButtonOptions secondary;
     if (Button("##restoreRewardOnly", restoreReward, "Restore season rewards", secondary)) {
-        restoreSeason_ = true;
-        const bool ok = Restore(context); restoreSeason_ = false;
+        bool ok = false;
+        if (liveRewards_) {
+            reward_ = wins_ = 0;
+            try { Save(); ok = true; } catch (...) { restoreError_ = "Check settings file permissions."; loaded_ = false; Load(); }
+        } else {
+            restoreSeason_ = true;
+            ok = Restore(context); restoreSeason_ = false;
+        }
         PushToast(ok ? ToastTone::Success : ToastTone::Error, "Season rewards",
                   ok ? "Original season reward display restored." : restoreError_.c_str());
     }
     if (Button("##saveReward", rewardActions, "Save season reward", apply)) {
-        try { Save(); PushToast(ToastTone::Success, "Season reward saved", "Ready for your next RocketSwap game launch."); }
+        try { Save(); PushToast(ToastTone::Success, "Season reward saved", liveRewards_ ? "Showing in game now." : "Ready for your next RocketSwap game launch."); }
         catch (...) { PushToast(ToastTone::Error, "Could not save", "Check settings file permissions."); }
     }
     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
@@ -225,6 +244,7 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     if (context.requestedSection >= 0) tab_ = context.requestedSection;
     Tabs("##rankSubtabs", TakeTop(content, TabsHeight()), tabs, tab_);
     rewardsOnly_ = tab_ == 1;
+    CheckLive(context);
     SkipTop(content, theme::M().xl);
     content.Max.y = bounds.Max.y - theme::M().pagePadY;
     if (rewardsOnly_) { DrawSeasonRewards(content, context); return; }
@@ -232,7 +252,7 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     const auto& c = theme::C(); const auto& m = theme::M(); const float scale = theme::Active().scale();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##rankSpoofPlaylists", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), std::round(980.0f * scale));
+    ImRect area = NestedColumn(content.GetWidth());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const auto emblem = [&](int tier, const ImRect& box, bool dimmed) {
         char image[32]; std::snprintf(image, sizeof(image), "ranks/%02d.png", std::clamp(tier, 0, 22));
@@ -243,6 +263,7 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
 
     int setCount = 0;
     for (const auto& entry : entries_) setCount += entry.set ? 1 : 0;
+    const char* when = live_ ? " in game now." : " on your next launch.";
 
     // Summary bar: how many playlists are spoofed, and a way to clear them all.
     ButtonOptions secondary; secondary.leadingIcon = icons::Icon::None;
@@ -251,9 +272,14 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     ImRect barInner = Inset(bar, m.xl, m.md);
     ImRect restoreAll = RightCenter(barInner, ImVec2(std::round(150.0f * scale), ButtonHeight(secondary.size)));
     if (Button("##restoreAllRanks", restoreAll, "Restore all", secondary)) {
-        const bool ok = Restore(context);
-        PushToast(ok ? ToastTone::Success : ToastTone::Error, "Restore ranks",
-                  ok ? "Every playlist shows your real rank again." : restoreError_.c_str());
+        if (live_) {
+            entries_ = {};
+            SaveRanks("Restore ranks", "Every playlist shows your real rank again.");
+        } else {
+            const bool ok = Restore(context);
+            PushToast(ok ? ToastTone::Success : ToastTone::Error, "Restore ranks",
+                      ok ? "Every playlist shows your real rank again." : restoreError_.c_str());
+        }
     }
     barInner.Max.x = restoreAll.Min.x - m.xl;
     const std::string count = setCount == 0 ? "No playlists spoofed"
@@ -262,7 +288,8 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     const float textTop = barInner.Min.y + (barInner.GetHeight() - countH - m.xs - noteH) * 0.5f;
     draw::Text(dl, type::Role::BodyStrong, ImVec2(barInner.Min.x, textTop), c.textPrimary, count.c_str());
     draw::Text(dl, type::Role::Caption, ImVec2(barInner.Min.x, textTop + countH + m.xs), c.textSecondary,
-               "Every saved playlist applies together on your next RocketSwap launch.");
+               live_ ? "Rocket League is open. Changes show in the Play menu right away."
+                     : "Every saved playlist applies together on your next RocketSwap launch.");
     SkipTop(area, m.xl);
 
     // Playlist list and editor sit side by side, or stack on narrow windows.
@@ -348,7 +375,7 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     const std::string saveLabel = std::string(current.set ? "Update " : "Save to ") + kPlaylists[selected_].label;
     if (Button("##saveRankPlaylist", TakeTop(editor, ButtonHeight(primary.size)), saveLabel.c_str(), primary)) {
         entries_[selected_] = {true, tier_, mmr_};
-        SaveRanks("Rank display saved", std::string(kPlaylists[selected_].label) + " will show " + kRanks[tier_].name + " on your next launch.");
+        SaveRanks("Rank display saved", std::string(kPlaylists[selected_].label) + " will show " + kRanks[tier_].name + when);
     }
     SkipTop(editor, m.md);
     ImRect secondaryRow = TakeTop(editor, ButtonHeight(secondary.size));
@@ -356,12 +383,12 @@ void RankSpoofingPage::Draw(const ImRect& bounds, PageContext& context) {
     secondaryRow.Min.x += m.md;
     if (Button("##rankApplyAll", allButton, "Apply to all", secondary)) {
         for (auto& entry : entries_) entry = {true, tier_, mmr_};
-        SaveRanks("Rank display saved", std::string("Every playlist will show ") + kRanks[tier_].name + " on your next launch.");
+        SaveRanks("Rank display saved", std::string("Every playlist will show ") + kRanks[tier_].name + when);
     }
     ButtonOptions reset = secondary; reset.disabled = !current.set;
     if (Button("##rankResetPlaylist", secondaryRow, "Reset playlist", reset)) {
         entries_[selected_] = {};
-        SaveRanks("Playlist reset", std::string(kPlaylists[selected_].label) + " will show your real rank on your next launch.");
+        SaveRanks("Playlist reset", std::string(kPlaylists[selected_].label) + " will show your real rank" + when);
     }
     SkipTop(editor, m.lg);
     draw::TextWrapped(dl, type::Role::Caption, editor.Min, editor.GetWidth(), c.textTertiary,

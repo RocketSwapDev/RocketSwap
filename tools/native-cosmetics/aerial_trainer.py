@@ -57,8 +57,8 @@ EXTRA_ENGINE = ['HUD.RenderDelta', 'Canvas.Draw2DLine', 'Canvas.ClipY', 'Canvas.
                 'Actor.Rotation', 'Actor.Children', 'Actor.SetCollision']
 
 
-def add_imports(package, engine):
-    """Return a reparsed package whose import table also has EXTRA_ENGINE."""
+def add_imports(package, engine, paths_needed=EXTRA_ENGINE, names_needed=()):
+    """Return a reparsed package that also has the given Engine imports and names."""
     import rl_upk_editor as u
     names = list(package.names)
     imports = list(package.imports)
@@ -86,8 +86,10 @@ def add_imports(package, engine):
         paths[scoped] = -len(imports)
         return -len(imports)
 
-    for path in EXTRA_ENGINE:
+    for path in paths_needed:
         external(path)
+    for name in names_needed:
+        fname(name)
     return u.parse_decrypted_package_bytes(package.file_path, u._replace_header_tables(package, names, imports))
 
 
@@ -667,10 +669,16 @@ def build_changes(package, engine, core, difficulty, body='octane', hitboxes=Tru
 
 def build(source, output, keys, work, difficulty='hard', body='octane', hitboxes=True):
     """Write a patched copy of TAGame.upk to output; the source is untouched."""
-    import rl_upk_editor as u
-    import native_avatar as avatar
     if difficulty not in DIFFICULTIES or body not in BODIES:
         raise ValueError('Unknown aerial trainer option.')
+    return build_package(source, output, keys, work,
+                         lambda *packages: build_changes(*packages, difficulty, body, hitboxes))
+
+
+def build_package(source, output, keys, work, make_changes):
+    """Write a copy of TAGame.upk with the exports make_changes(package, engine, core) returns."""
+    import rl_upk_editor as u
+    import native_avatar as avatar
     provider = u.DecryptionProvider(str(keys))
     source, work = Path(source), Path(work)
     work.mkdir(parents=True, exist_ok=True)
@@ -680,8 +688,8 @@ def build(source, output, keys, work, difficulty='hard', body='octane', hitboxes
     engine_plain, core_plain = work / 'engine.plain', work / 'core.plain'
     u.unpack_package(str(source.with_name('Engine.upk')), str(engine_plain), provider)
     u.unpack_package(str(source.with_name('Core.upk')), str(core_plain), provider)
-    merged, changes, code = build_changes(package, u.parse_decrypted_package(engine_plain),
-                                          u.parse_decrypted_package(core_plain), difficulty, body, hitboxes)
+    merged, changes, code = make_changes(package, u.parse_decrypted_package(engine_plain),
+                                         u.parse_decrypted_package(core_plain))
     data = bytearray(merged.file_bytes)
     for i, raw in changes.items():
         e = merged.exports[i - 1]
@@ -690,7 +698,7 @@ def build(source, output, keys, work, difficulty='hard', body='octane', hitboxes
         data += raw
     table = b''.join(u.serialize_export_entry(e, merged.summary) for e in merged.exports)
     if len(table) != merged.summary.depends_offset - merged.summary.export_offset:
-        raise ValueError('Aerial trainer export table size changed.')
+        raise ValueError('Script export table size changed.')
     data[merged.summary.export_offset:merged.summary.depends_offset] = table
     u.build_reencrypted_package(source, bytes(data), provider, Path(output))
     from map_merge import _stock_header_layout
@@ -698,7 +706,7 @@ def build(source, output, keys, work, difficulty='hard', body='octane', hitboxes
     check = work / 'trainer.check'
     u.unpack_package(str(output), str(check), provider)
     if check.read_bytes()[merged.summary.name_offset:] != data[merged.summary.name_offset:]:
-        raise ValueError('Aerial trainer byte roundtrip failed.')
+        raise ValueError('Script byte roundtrip failed.')
     return dict(applied=avatar.digest(output), original=avatar.digest(source), script=len(code.data))
 
 
@@ -724,6 +732,24 @@ def restore(state, token=None):
 
 def prepare(args):
     """Install the trainer for one game session; the watcher restores on exit."""
+    def plan(raw):
+        config = settings(raw)
+        if not config['enabled']:
+            return None
+        variant = '%s-%s-%s' % (config['difficulty'], config['body'], 'boxes' if config['hitboxes'] else 'noboxes')
+        message = 'Aerial trainer ready (%s, %s ghost). Enter Freeplay to start; originals restore after game exit.' % (
+            DIFFICULTIES[config['difficulty']]['label'], BODIES[config['body']]['label'])
+        return '%s-%s' % (variant, GENERATOR), message, lambda source, output, work: build(
+            source, output, args.keys, work, config['difficulty'], config['body'], config['hitboxes'])
+    return install_session(args, 'aerialTrainer', 'Aerial trainer', plan)
+
+
+def install_session(args, kind, label, plan):
+    """Swap in a patched TAGame.upk for one game session; the watcher restores on exit.
+
+    plan(settings) returns None when the feature is off, otherwise the cache
+    name of this variant, the success message and build(source, output, work).
+    """
     import hashlib
     import os
     import shutil
@@ -737,14 +763,15 @@ def prepare(args):
         return hashlib.sha256(data).hexdigest()
     def closed():
         if avatar.running():
-            raise ValueError('Close Rocket League before preparing the aerial trainer.')
+            raise ValueError('Close Rocket League before preparing the %s.' % label.lower())
     closed()
     state = Path(args.state)
     if (state / 'session.json').exists():
         avatar.restore_coordinated(state)
-    config = settings(json.loads(args.config.read_text('utf-8')) if args.config and args.config.exists() else {})
-    if not config['enabled']:
-        return 'Aerial trainer is off.'
+    planned = plan(json.loads(args.config.read_text('utf-8')) if args.config and args.config.exists() else {})
+    if planned is None:
+        return label + ' is off.'
+    variant, message, build_variant = planned
     cooked = (args.game / 'TAGame/CookedPCConsole').resolve()
     source = cooked / 'TAGame.upk'
     if source.is_symlink():
@@ -753,20 +780,18 @@ def prepare(args):
     before = source.read_bytes()
     prepared = state / 'prepared'
     prepared.mkdir(exist_ok=True)
-    variant = '%s-%s-%s' % (config['difficulty'], config['body'], 'boxes' if config['hitboxes'] else 'noboxes')
-    cached = prepared / ('%s-%s-%s.upk' % (sha(before)[:24], variant, GENERATOR))
+    cached = prepared / ('%s-%s.upk' % (sha(before)[:24], variant))
     if not cached.exists():
         for old in prepared.glob('*.upk'):
             old.unlink(missing_ok=True)
-        with tempfile.TemporaryDirectory(prefix='trainer-', dir=state) as folder:
+        with tempfile.TemporaryDirectory(prefix='build-', dir=state) as folder:
             work = Path(folder)
             staged = work / 'TAGame.upk'
             shutil.copyfile(source, work / 'source.upk')
             # Engine.upk and Core.upk are read next to the source for symbols.
             for name in ('Engine.upk', 'Core.upk'):
                 shutil.copyfile(cooked / name, work / name)
-            build(work / 'source.upk', staged, args.keys, work / 'build', config['difficulty'],
-                  config['body'], config['hitboxes'])
+            build_variant(work / 'source.upk', staged, work / 'build')
             avatar.atomic(cached, staged.read_bytes())
     after = cached.read_bytes()
 
@@ -780,18 +805,18 @@ def prepare(args):
         if ready.exists():
             break
         if watcher.poll() is not None:
-            raise ValueError('Aerial trainer recovery could not start.')
+            raise ValueError(label + ' recovery could not start.')
         time.sleep(.05)
     else:
         watcher.terminate()
-        raise ValueError('Aerial trainer recovery did not become ready.')
+        raise ValueError(label + ' recovery did not become ready.')
     backup = state / 'backups' / sha(before)
     if not backup.exists():
         avatar.atomic(backup, before)
     if sha(backup.read_bytes()) != sha(before):
-        raise ValueError('Aerial trainer backup verification failed.')
+        raise ValueError(label + ' backup verification failed.')
     record = dict(name='TAGame.upk', offset=0, size=len(after), before=sha(before), after=sha(after))
-    avatar.atomic(state / 'session.json', json.dumps(dict(kind='aerialTrainer', cooked=str(cooked), token=token,
+    avatar.atomic(state / 'session.json', json.dumps(dict(kind=kind, cooked=str(cooked), token=token,
                                                           changes=[record])).encode())
     try:
         closed()
@@ -799,12 +824,11 @@ def prepare(args):
             raise ValueError('The game package changed during preparation.')
         avatar.atomic(source, after)
         if sha(source.read_bytes()) != sha(after):
-            raise ValueError('Installed aerial trainer failed verification.')
+            raise ValueError(label + ' failed verification after installing.')
     except Exception:
         restore(state, token)
         raise
-    return 'Aerial trainer ready (%s, %s ghost). Enter Freeplay to start; originals restore after game exit.' % (
-        DIFFICULTIES[config['difficulty']]['label'], BODIES[config['body']]['label'])
+    return message
 
 
 def main():

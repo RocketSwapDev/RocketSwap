@@ -104,8 +104,8 @@ void UpdatesPage::Draw(const ImRect& content, PageContext&) {
         textHeight + m.xl * 2 + (compact ? buttonHeight + m.lg : 0) + (installing_ ? m.lg : 0));
     ImRect panel = TakeTop(area, std::round(panelHeight));
     Surface(panel, SurfaceLevel::Raised, m.radiusLg);
-    draw::Rect(dl, ImRect(panel.Min.x, panel.Min.y + m.lg,
-                         panel.Min.x + 3.0f * scale, panel.Max.y - m.lg), c.accent, 1.5f * scale);
+    draw::Rect(dl, ImRect(panel.Min.x, panel.Min.y + std::max(m.lg, m.radiusLg),
+                         panel.Min.x + 3.0f * scale, panel.Max.y - std::max(m.lg, m.radiusLg)), c.accent, 1.5f * scale);
     ImRect in = Inset(panel, m.xl, m.xl);
     ImRect text = in;
     text.Max.x = text.Min.x + textWidth;

@@ -39,9 +39,14 @@ ImRect PageColumn(float availableWidth, float maxWidth) {
 }
 
 ImRect MiscToolColumn(float availableWidth) {
-    ImRect area = PageColumn(availableWidth);
-    area.Min.y += theme::M().xl - theme::M().pagePadY;
+    ImRect area = NestedColumn(availableWidth);
+    area.Min.y += theme::M().xl;
     return area;
+}
+
+ImRect NestedColumn(float availableWidth) {
+    const ImVec2 origin = ImGui::GetCursorScreenPos();
+    return ImRect(origin.x, origin.y, origin.x + availableWidth - theme::M().xl, origin.y + 1.0e5f);
 }
 
 float PageBottomPadding() {

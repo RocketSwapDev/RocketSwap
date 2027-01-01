@@ -53,6 +53,20 @@ int wmain(int argc, wchar_t** argv) {
             Check(Read(path) == original);
             fs::remove(config.Backup());
         }
+        const std::string video = "[Other]\r\nFullscreen=False\r\n[SystemSettings]\r\nFullscreen=True\r\nResX=1920\r\nBorderless=False\r\n"
+            "[SystemSettingsMobile]\r\nFullscreen=True\r\n";
+        std::ofstream(path, std::ios::binary) << video;
+        Check(IsFullscreen(video) && !IsFullscreen("[Other]\nFullscreen=True") && !IsFullscreen(""));
+        blocked = false;
+        try { SwitchToBorderless(path, true); } catch (...) { blocked = true; }
+        Check(blocked && Read(path) == video);
+        SwitchToBorderless(path, false);
+        Check(Read(path) == "[Other]\r\nFullscreen=False\r\n[SystemSettings]\r\nFullscreen=False\r\nResX=1920\r\nBorderless=True\r\n"
+            "[SystemSettingsMobile]\r\nFullscreen=True\r\n");
+        std::ofstream(path, std::ios::binary) << "[SystemSettings]\r\nFullscreen=True\r\n";
+        blocked = false;
+        try { SwitchToBorderless(path, false); } catch (...) { blocked = true; }
+        Check(blocked && Read(path) == "[SystemSettings]\r\nFullscreen=True\r\n");
         fs::remove(path);
         fs::remove(folder);
         rs::app::FpsComparison sample;

@@ -56,6 +56,7 @@ RowResult NavRow(const char* id, const ImRect& bounds, const NavEntry& entry, bo
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float rounding = m.radiusSm;
+    const bool outlined = theme::Active().look().outlinedNav;
 
     // Selected rows are painted by the shared indicator so the fill can slide;
     // rows only draw their own hover wash.
@@ -66,18 +67,20 @@ RowResult NavRow(const char* id, const ImRect& bounds, const NavEntry& entry, bo
 
     const float on = anim::Value(state.id, 15, selected ? 1.0f : 0.0f,
                                  theme::Active().motion().selection);
-    const ImU32 textColor = theme::Mix(theme::Mix(c.textSecondary, c.textPrimary, state.hover),
+    const ImU32 textColor = theme::Mix(theme::Mix(outlined ? c.textTertiary : c.textSecondary, c.textPrimary, state.hover),
                                        c.textPrimary, on);
     const char* translatedLabel = app::PageTitle(entry.page);
     const ImVec2 iconCenter = collapsed ? state.bounds.GetCenter() :
         ImVec2(state.bounds.Min.x + m.lg + m.iconMd * 0.5f, state.bounds.GetCenter().y);
-    const auto artwork = entry.imagePath ? context.Image(entry.imagePath) : platform::Texture{};
-    const ImU32 iconColor = theme::Mix(c.textTertiary, c.accent, on);
+    const auto artwork = entry.imagePath && !outlined ? context.Image(entry.imagePath) : platform::Texture{};
+    const ImU32 iconColor = outlined
+        ? theme::Mix(theme::Mix(c.textTertiary, c.textPrimary, state.hover), c.accent, on)
+        : theme::Mix(c.textTertiary, c.accent, on);
     if (artwork.valid()) {
         const ImVec2 half(m.iconMd * 0.5f, m.iconMd * 0.5f);
         draw::ImageContain(dl, artwork.id, artwork.size, ImRect(iconCenter - half, iconCenter + half));
     } else {
-        icons::DrawCentered(dl, entry.icon, iconCenter, m.iconMd, iconColor);
+        icons::DrawCentered(dl, NavIcon(entry), iconCenter, m.iconMd, iconColor);
     }
     if (collapsed) {
         Tooltip(state, translatedLabel, entry.shortcut);
@@ -85,12 +88,25 @@ RowResult NavRow(const char* id, const ImRect& bounds, const NavEntry& entry, bo
         ImRect label = state.bounds;
         label.Min.x = iconCenter.x + m.iconMd * 0.5f + m.md;
         label.Max.x -= m.xl;
-        draw::TextIn(dl, type::Role::NavItem, label, textColor, translatedLabel, draw::Align::Left);
+        draw::TextIn(dl, outlined && selected ? type::Role::BodyStrong : type::Role::NavItem, label, textColor, translatedLabel, draw::Align::Left);
     }
     return result;
 }
 
 }  // namespace
+
+// Themes with outlined navigation use one consistent line-icon set.
+icons::Icon NavIcon(const NavEntry& entry) {
+    if (theme::Active().look().outlinedNav) {
+        switch (entry.page) {
+            case app::PageId::Dashboard: return icons::Icon::Tiles;
+            case app::PageId::FakeFriends: return icons::Icon::UserGroup;
+            case app::PageId::Settings: return icons::Icon::SoftGear;
+            default: break;
+        }
+    }
+    return entry.icon;
+}
 
 float SidebarWidth(const app::AppState& state) {
     const theme::Metrics& m = theme::M();
@@ -102,6 +118,7 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
     const theme::Palette& c = theme::C();
     const theme::Metrics& m = theme::M();
     const float scale = theme::Active().scale();
+    const bool outlined = theme::Active().look().outlinedNav;
     const bool collapsed = state.preferences.sidebarCollapsed;
 
     ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -110,7 +127,11 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
 
     ImRect area = Inset(bounds, m.md, m.md, m.md, m.md);
     const float creditsHeight = collapsed ? 0.0f : (type::LineHeight(type::Role::Caption) + m.xs);
-    const float footerHeight = m.controlSm + creditsHeight + m.lg;
+    // Outlined themes put the version and credits in a card of their own.
+    const bool footerCard = outlined && !collapsed;
+    const float footerHeight = footerCard
+        ? std::round(type::LineHeight(type::Role::Label) + m.xxs + type::LineHeight(type::Role::Caption) + m.md * 3.0f)
+        : outlined ? 0.0f : m.controlSm + creditsHeight + m.lg;
     ImRect footer = TakeBottom(area, footerHeight);
 
     // --- primary navigation ------------------------------------------------
@@ -126,7 +147,7 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
     ImRect selectedRow;
     bool haveSelectedRow = false;
 
-    const float groupHeight = collapsed ? m.lg : m.lg + type::LineHeight(type::Role::Caption) + m.xxs;
+    const float groupHeight = collapsed ? m.lg : m.lg + type::LineHeight(type::Role::Caption) + (outlined ? m.sm : m.xxs);
     float fixedSpace = 0.0f;
     for (const NavEntry& entry : entries)
         if (entry.group != nullptr) fixedSpace += groupHeight;
@@ -166,6 +187,8 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
                 draw::HDivider(dl, heading.Min.x + m.md, heading.Max.x - m.md,
                                heading.GetCenter().y, c.borderSubtle);
             } else {
+                if (outlined)
+                    draw::HDivider(dl, heading.Min.x, heading.Max.x, heading.Min.y + m.xs, c.borderSubtle);
                 heading.Min.y += m.lg;
                 heading.Min.x += m.lg;
                 draw::TextIn(dl, type::Role::Caption, heading, c.textTertiary,
@@ -214,7 +237,28 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
     }
 
     // Sidebar controls stay visible while the links scroll.
-    {
+    if (footerCard) {
+        // The collapse button lives in the header, so the card is one link to Updates.
+        SkipTop(footer, m.md);
+        const Interaction card = Interactive("##versionCard", Snap(footer));
+        draw::Panel(dl, card.bounds, theme::Mix(c.surface, c.surfaceRaised, card.hover),
+                    theme::Mix(c.borderSubtle, c.border, card.hover), m.radiusMd);
+        draw::FocusRing(dl, card.bounds, m.radiusMd, card.focus);
+        ImRect inner = Inset(card.bounds, m.lg, m.md);
+        const bool update = !state.availableUpdateVersion.empty();
+        ImRect title = TakeTop(inner, type::LineHeight(type::Role::Label));
+        const ImRect arrow = TakeRight(title, m.iconSm);
+        icons::DrawCentered(dl, icons::Icon::ChevronRight, ImVec2(arrow.GetCenter().x, card.bounds.GetCenter().y), m.iconSm,
+                            theme::Mix(c.textDisabled, c.textPrimary, card.hover));
+        const std::string version = update ? "v" + state.availableUpdateVersion + " available"
+                                           : std::string("Version " ROCKETSWAP_DISPLAY_VERSION);
+        draw::TextIn(dl, type::Role::Label, title, update ? c.accent : c.textPrimary, version.c_str(), draw::Align::Left);
+        SkipTop(inner, m.xxs);
+        inner.Max.x = arrow.Min.x;
+        draw::TextIn(dl, type::Role::Caption, TakeTop(inner, type::LineHeight(type::Role::Caption)),
+                     c.textTertiary, "Made by nata & Storm", draw::Align::Left);
+        if (card.pressed) state.Navigate(app::PageId::Updates);
+    } else if (!outlined) {
         draw::HDivider(dl, footer.Min.x + m.lg, footer.Max.x - m.lg,
                        footer.Min.y, c.borderSubtle);
         SkipTop(footer, m.lg);
@@ -255,10 +299,14 @@ void Sidebar(const ImRect& bounds, PageContext& context) {
         const float h = anim::Value(id, 17, selectedRow.GetHeight(), motion);
         const ImRect plate(selectedRow.Min.x, std::round(y), selectedRow.Max.x, std::round(y + h));
         dl->PushClipRect(navigationArea.Min, navigationArea.Max, true);
-        draw::Rect(dl, plate, c.navSelected, m.radiusSm);
-        const ImRect marker(plate.Min.x, plate.Min.y + m.sm,
-                            plate.Min.x + m.focusRingWidth, plate.Max.y - m.sm);
-        draw::Rect(dl, marker, c.navIndicator, m.radiusXs);
+        if (outlined) {
+            draw::Panel(dl, plate, c.surfaceRaised, c.border, m.radiusSm);
+        } else {
+            draw::Rect(dl, plate, c.navSelected, m.radiusSm);
+            const ImRect marker(plate.Min.x, plate.Min.y + m.sm,
+                                plate.Min.x + m.focusRingWidth, plate.Max.y - m.sm);
+            draw::Rect(dl, marker, c.navIndicator, m.radiusXs);
+        }
         dl->PopClipRect();
     }
     layers.Merge(dl);

@@ -3,9 +3,12 @@
 #include "backend/ArenaColors.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/LobbyBackgrounds.h"
 #include "backend/MatchMap.h"
 #include "backend/NativeUnderglow.h"
+#include "backend/GraphicsSettings.h"
+#include "backend/NowPlaying.h"
 #include "backend/InstantSuite.h"
 #include "ui/pages/ProfilePicturePanel.h"
 #include "app/HolidayEvent.h"
@@ -19,6 +22,7 @@
 #include <cmath>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <filesystem>
 #include <thread>
@@ -26,12 +30,17 @@
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
+#include <objbase.h>
+#include <shlobj.h>
 
 #include "app/GameFpsOverlay.h"
+#include "app/SpotifyCard.h"
+#include "app/SpotifyOverlay.h"
 #include "ui/components/Dropdown.h"
 #include "ui/components/Button.h"
 #include "ui/components/ColorWheel.h"
 #include "ui/components/SearchField.h"
+#include "app/Localization.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/Slider.h"
@@ -211,19 +220,20 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     for (const int index : order) {
         if (pluginCategory_ != 0 && static_cast<int>(tools[index].category) != pluginCategory_) continue;
         if (!containsIgnoreCase(tools[index].label, pluginSearch_) &&
+            !containsIgnoreCase(app::Tr(tools[index].label), pluginSearch_) &&
             !containsIgnoreCase(tools[index].description, pluginSearch_)) {
             continue;
         }
         filteredOrder.push_back(index);
     }
 
-    static const std::vector<std::string> kPluginCategories{
-        "All plugins", "Visuals", "Gameplay", "Utility"
+    const std::vector<std::string> kPluginCategories{
+        app::Tr("All plugins"), app::Tr("Visuals"), app::Tr("Gameplay"), app::Tr("Utility")
     };
 
     area.Max.y = content.Max.y - m.pagePadY;
     if (area.GetWidth() >= 880.0f * theme::Active().scale()) {
-        ImRect navigation = TakeLeft(area, 196.0f * theme::Active().scale());
+        ImRect navigation = TakeLeft(area, 204.0f * theme::Active().scale());
         area.Min.x += m.xl;
         SearchFieldOptions searchOpts;
         searchOpts.placeholder = "Search plugins";
@@ -235,13 +245,24 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         if (BeginScrollArea("##miscNavigation", navigation.GetSize())) {
             auto* dl = ImGui::GetWindowDrawList();
             const ImVec2 origin = ImGui::GetCursorScreenPos();
-            ImRect list(origin.x, origin.y, origin.x + navigation.GetWidth() - m.sm, origin.y + 1.e5f);
+            ImRect list(origin.x, origin.y, origin.x + navigation.GetWidth() - m.lg, origin.y + 1.e5f);
             if (filteredOrder.empty()) {
                 const ImRect emptyRow = TakeTop(list, m.navItemHeight);
                 draw::TextIn(dl, type::Role::Caption, Inset(emptyRow, m.md, 0.0f),
                              theme::C().textTertiary, "No matching plugins");
             }
+            static constexpr const char* kGroupNames[] = {"Visuals", "Gameplay", "Utility"};
+            for (int group = 1; group <= 3; ++group) {
+            bool heading = pluginCategory_ == 0;
             for (const int index : filteredOrder) {
+                if (static_cast<int>(tools[index].category) != group) continue;
+                if (heading) {
+                    heading = false;
+                    if (list.Min.y > origin.y) SkipTop(list, m.lg);
+                    draw::TextIn(dl, type::Role::Caption, Inset(TakeTop(list, type::LineHeight(type::Role::Caption)), m.md, 0.0f),
+                                 theme::C().textTertiary, app::Tr(kGroupNames[group - 1]));
+                    SkipTop(list, m.xs);
+                }
                 ImGui::PushID(index);
                 const ImRect row = TakeTop(list, m.navItemHeight);
                 const auto hit = Interactive("##miscTool", row);
@@ -252,10 +273,17 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
                 if (!hit.visible) continue;
                 const auto& c = theme::C();
                 const bool active = selectedTab_ == index;
-                draw::Rect(dl, row, active ? c.navSelected : theme::WithAlpha(c.navHover, hit.hover), m.radiusSm);
+                if (active) draw::Panel(dl, row, c.surfaceRaised, c.border, m.radiusSm);
+                else draw::Rect(dl, row, theme::WithAlpha(c.navHover, hit.hover), m.radiusSm);
                 draw::FocusRing(dl, row, m.radiusSm, hit.focus);
-                draw::TextIn(dl, type::Role::Label, Inset(row, m.md, 0.0f),
-                             active ? c.accent : c.textSecondary, tools[index].label);
+                ImRect label = Inset(row, m.md, 0.0f);
+                const ImU32 resting = theme::Mix(c.textTertiary, c.textPrimary, hit.hover);
+                icons::DrawCentered(dl, tools[index].icon, TakeLeft(label, m.iconMd).GetCenter(), m.iconMd,
+                                    active ? c.accent : resting);
+                label.Min.x += m.md;
+                draw::TextIn(dl, active ? type::Role::BodyStrong : type::Role::NavItem, label,
+                             active ? c.textPrimary : resting, app::Tr(tools[index].label));
+            }
             }
             ReserveTo(list.Min.y);
         }
@@ -271,7 +299,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         labels.reserve(filteredOrder.size());
         int pickIdx = 0;
         for (int i = 0; i < static_cast<int>(filteredOrder.size()); ++i) {
-            labels.emplace_back(tools[filteredOrder[i]].label);
+            labels.emplace_back(app::Tr(tools[filteredOrder[i]].label));
             if (filteredOrder[i] == selectedTab_) pickIdx = i;
         }
         if (labels.empty()) labels.emplace_back("No matching plugins");
@@ -283,8 +311,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     }
 
     const auto& active = tools[selectedTab_];
-    ImRect heading = PageContentRect(area);
-    heading.Min.y = area.Min.y;
+    ImRect heading = area;
     const float headerHeight = SectionHeadingHeight(active.label, active.description, heading.GetWidth());
     heading.Max.y = heading.Min.y + headerHeight;
     SectionHeading(heading, active.label, active.description);
@@ -314,6 +341,8 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 23) DrawAerialTrainer(area, context);
     else if (selectedTab_ == 24) DrawFakeCredits(area, context);
     else if (selectedTab_ == 25) DrawFakeDrops(area, context);
+    else if (selectedTab_ == 26) DrawUnlimitedFlips(area, context);
+    else if (selectedTab_ == 27) DrawSpotifyOverlay(area, context);
 
 }
 
@@ -621,6 +650,270 @@ void MiscellaneousPage::DrawAerialTrainer(const ImRect& content, PageContext&) {
     const ImRect credit = TakeTop(area, std::round(20.f * theme::Active().scale()));
     draw::TextIn(ImGui::GetWindowDrawList(), type::Role::Caption, Inset(credit, m.xl, 0.0f), theme::C().textSecondary,
                  "Concept by TKO.");
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+}
+
+void MiscellaneousPage::DrawSpotifyOverlay(const ImRect& content, PageContext& context) {
+    using S = app::SpotifyOverlaySettings;
+    const auto& m = theme::M(); const auto& c = theme::C();
+    const float scale = theme::Active().scale();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##spotifyOverlay", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    auto& overlay = app::SpotifyOverlay::Instance();
+    S config = overlay.Settings();
+    const S before = config;
+
+    // Live preview, drawn by the same code as the overlay in the game.
+    {
+        // Kept for the whole run, like the image loader: it holds system objects
+        // that must not be released after COM has shut down.
+        static auto* const card = new app::SpotifyCard(overlay.Fonts());
+        static app::CardImage image;
+        auto song = backend::NowPlayingReader::Instance().Current(config.anyPlayer);
+        const bool live = song.active;
+        if (!live) song = backend::SampleSong();
+        const ImRect panel = TakeTop(area, std::round(196.0f * scale));
+        Surface(panel);
+        const ImRect stage = Inset(panel, m.md, m.md);
+        // One plain tone, lighter than the dark card so its edges and transparency show.
+        draw::Rect(dl, stage, IM_COL32(46, 47, 53, 255), m.radiusMd);
+        const float size = std::min(config.size, 1.6f) * scale;
+        if (context.textures && card->Draw(song, config, size, ImGui::GetTime(), image)) {
+            const auto texture = context.textures->Update("spotify-overlay-preview", image.width, image.height, image.bgra);
+            const ImVec2 at(std::round(stage.GetCenter().x - image.width * 0.5f), std::round(stage.GetCenter().y - image.height * 0.5f));
+            if (texture.valid()) dl->AddImage(texture.id, at, ImVec2(at.x + image.width, at.y + image.height));
+        }
+        SkipTop(area, m.sm);
+        const ImRect note = TakeTop(area, type::LineHeight(type::Role::Secondary));
+        draw::TextIn(dl, type::Role::Secondary, note, c.textSecondary,
+                     app::Tr(live ? "This is how it looks in game with your current song."
+                                  : "Nothing is playing, so this shows a sample."));
+        SkipTop(area, m.lg);
+    }
+
+    struct Row { const char* label; const char* help; float width; float height; std::function<void(const ImRect&)> draw; };
+    const float controlWidth = std::min(m.x6l * 4.0f, area.GetWidth() * 0.45f);
+    const auto toggle = [&](const char* label, const char* help, const char* id, bool& value) {
+        return Row{label, help, ToggleSize().x, ToggleSize().y, [id, &value](const ImRect& box) { Toggle(id, box, value); }};
+    };
+    const auto choice = [&](const char* label, const char* help, const char* id, std::vector<std::string> items, int& value) {
+        for (auto& item : items) item = app::Tr(item.c_str());
+        return Row{label, help, controlWidth, DropdownHeight(),
+                   [id, items = std::move(items), &value](const ImRect& box) { Dropdown(id, box, items, value); }};
+    };
+    // A few named steps; shows the closest one.
+    const auto steps = [&](const char* label, const char* id, std::vector<std::string> names, std::vector<float> values, float& value) {
+        for (auto& name : names) name = app::Tr(name.c_str());
+        return Row{label, "", controlWidth, DropdownHeight(),
+                   [id, names = std::move(names), values = std::move(values), &value](const ImRect& box) {
+                       int chosen = static_cast<int>(std::min_element(values.begin(), values.end(), [&](float a, float b) {
+                           return std::abs(a - value) < std::abs(b - value);
+                       }) - values.begin());
+                       if (Dropdown(id, box, names, chosen)) value = values[static_cast<std::size_t>(chosen)];
+                   }};
+    };
+    const auto group = [&](const std::vector<Row>& rows) {
+        const auto rowHeight = [&](const Row& row) {
+            return ListRowHeight(row.help, area.GetWidth() - m.xl * 2.0f - row.width - m.x3l);
+        };
+        float height = m.md * 2.0f;
+        for (const auto& row : rows) height += rowHeight(row);
+        const ImRect panel = TakeTop(area, height);
+        Surface(panel);
+        ImRect body = Inset(panel, 0.0f, m.md);
+        for (const auto& row : rows) {
+            const ImRect bounds = TakeTop(body, rowHeight(row));
+            if (&row != rows.data()) RowDivider(bounds, m.xl);
+            row.draw(ListRow(bounds, row.label, row.help, row.width, false, row.height));
+        }
+        SkipTop(area, m.lg);
+    };
+
+    // Only shown to players whose game runs in exclusive fullscreen.
+    {
+        static bool fullscreen = false;
+        static double nextLook = 0.0;
+        static std::filesystem::path video;
+        if (ImGui::GetTime() >= nextLook) {
+            nextLook = ImGui::GetTime() + 2.0;
+            fullscreen = false;
+            PWSTR documents = nullptr;
+            if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &documents)))
+                video = std::filesystem::path(documents) / L"My Games/Rocket League/TAGame/Config/TASystemSettings.ini";
+            CoTaskMemFree(documents);
+            try { fullscreen = graphics::IsFullscreen(graphics::Read(video)); } catch (const std::exception&) {}
+        }
+        if (fullscreen) {
+            const bool running = context.services.game && context.services.game->Status().running;
+            ButtonOptions options;
+            options.size = ButtonSize::Small;
+            options.variant = ButtonVariant::Primary;
+            options.disabled = running;
+            group({Row{"Rocket League is in Fullscreen", running
+                           ? "Overlays can't show over it. Close Rocket League to switch to Borderless, which looks the same."
+                           : "Overlays can't show over it. Borderless looks the same and fills your whole screen.",
+                       ButtonWidth("Switch to Borderless", options), ButtonHeight(options.size), [&](const ImRect& box) {
+                           if (!Button("##spotifyBorderless", box, "Switch to Borderless", options)) return;
+                           try {
+                               graphics::SwitchToBorderless(video, running);
+                               PushToast(ToastTone::Success, "Spotify Overlay", "Rocket League will start in Borderless.");
+                           } catch (const std::exception& error) {
+                               PushToast(ToastTone::Error, "Spotify Overlay", error.what());
+                           }
+                           nextLook = 0.0;
+                       }}});
+        }
+    }
+
+    // Moving and resizing happen on the real card inside the game.
+    {
+        const bool running = context.services.game && context.services.game->Status().running;
+        const bool editing = overlay.Editing();
+        const char* label = editing ? "Done" : "Move and resize";
+        ButtonOptions options;
+        options.size = ButtonSize::Small;
+        options.variant = ButtonVariant::Primary;
+        options.disabled = !running && !editing;
+        group({Row{"Position and size", !running ? "Start Rocket League first. Then you can move and resize the overlay inside the game."
+                       : "Takes you to Rocket League. Drag the card to move it and its corners to resize it. Open a menu there if you can't see your mouse.",
+                   ButtonWidth(label, options), ButtonHeight(options.size), [&](const ImRect& box) {
+                       if (!Button("##spotifyMove", box, label, options)) return;
+                       if (editing) { overlay.StopEditing(); return; }
+                       config.enabled = true;  // so the card is still there after Done
+                       if (!overlay.StartEditing())
+                           PushToast(ToastTone::Error, "Spotify Overlay", "Rocket League's window was not found. Wait until the game has loaded.");
+                   }}});
+    }
+
+    int player = config.anyPlayer ? 1 : 0, when = config.onlyOnChange ? 1 : 0;
+    group({
+        toggle("Show in game", "Keep RocketSwap open while you play.", "##spotifyEnabled", config.enabled),
+        choice("Music player", "Any player also shows songs from your browser and other music apps.", "##spotifyPlayer",
+               {"Spotify", "Any player"}, player),
+        choice("When to show", "", "##spotifyWhen", {"Always", "When the song changes"}, when),
+        toggle("Hide when paused", "", "##spotifyPaused", config.hideWhenPaused),
+        choice("Show / hide key", "Press it in game to hide the overlay or bring it back.", "##spotifyKey",
+               {std::begin(app::kSpotifyOverlayKeys), std::end(app::kSpotifyOverlayKeys)}, config.key),
+    });
+    config.anyPlayer = player == 1;
+    config.onlyOnChange = when == 1;
+
+    const bool textOnly = config.style == S::TextOnly;
+    int text = config.customText ? 1 : 0;
+    std::vector<Row> colors{choice("Style", "", "##spotifyStyle", {"Card", "Compact", "Text only"}, config.style),
+                            choice("Highlight color", "", "##spotifyColor",
+                                   {"From the album cover", "Spotify green", "White", "Custom"}, config.color)};
+    if (!textOnly) {
+        colors.push_back(choice("Background color", "", "##spotifyBackdrop", {"Dark", "From the album cover", "Light", "Custom"}, config.backdrop));
+        colors.push_back(steps("Transparency", "##spotifyBackground", {"Solid", "Slightly see-through", "See-through", "No background"},
+                               {1.0f, 0.85f, 0.5f, 0.0f}, config.background));
+    }
+    colors.push_back(choice("Text color", "", "##spotifyText", {"Automatic", "Custom"}, text));
+    group(colors);
+    config.customText = text == 1;
+
+    const auto picker = [&](const char* label, const char* id, unsigned& rgb, std::string& hex) {
+        const float headerH = SearchFieldHeight(), wheelH = std::round(138.0f * scale);
+        const ImRect panel = TakeTop(area, m.lg * 2.0f + headerH + m.md + wheelH);
+        Surface(panel);
+        ImRect body = Inset(panel, m.xl, m.lg);
+        const ImRect header = TakeTop(body, headerH);
+        ImGui::PushID(id);
+        draw::TextIn(dl, type::Role::BodyStrong, header, c.textPrimary, app::Tr(label));
+        float value[3]{static_cast<float>(rgb >> 16 & 255) / 255.0f, static_cast<float>(rgb >> 8 & 255) / 255.0f, static_cast<float>(rgb & 255) / 255.0f};
+        const auto packed = [&] {
+            unsigned result = 0;
+            for (const float channel : value) result = result << 8 | static_cast<unsigned>(std::lround(std::clamp(channel, 0.0f, 1.0f) * 255.0f));
+            return result;
+        };
+        const auto text6 = [](unsigned color) { char out[8]; std::snprintf(out, sizeof(out), "%06X", color); return std::string(out); };
+        // Follow changes made elsewhere, but leave a half-typed code alone.
+        float typed[3]{};
+        if (hex.empty() || (ParseArenaHex(hex, typed) && !AnyTextFieldActive())) hex = text6(rgb);
+        TextFieldOptions options;
+        options.placeholder = "RRGGBB";
+        options.maxLength = 6;
+        const ImRect field = RightCenter(header, ImVec2(std::round(110.0f * scale), headerH));
+        const ImRect chip = RightCenter(ImRect(header.Min, ImVec2(field.Min.x - m.sm, header.Max.y)), ImVec2(std::round(24.0f * scale), std::round(24.0f * scale)));
+        draw::Rect(dl, chip, IM_COL32(rgb >> 16 & 255, rgb >> 8 & 255, rgb & 255, 255), m.radiusSm);
+        draw::RectOutline(dl, chip, c.borderStrong, m.radiusSm);
+        if (TextField("##hex", field, hex, options) && ParseArenaHex(hex, value)) rgb = packed();
+        SkipTop(body, m.md);
+        if (ColorWheel("##wheel", TakeTop(body, wheelH), value)) { rgb = packed(); hex = text6(rgb); }
+        ImGui::PopID();
+        SkipTop(area, m.lg);
+    };
+    static std::string highlightHex, backdropHex, textHex;
+    if (config.color == S::CustomColor) picker("Custom highlight color", "highlight", config.customColor, highlightHex);
+    if (!textOnly && config.backdrop == S::CustomBackdrop) picker("Custom background color", "backdrop", config.customBackdrop, backdropHex);
+    if (config.customText) picker("Custom text color", "text", config.customTextColor, textHex);
+
+    std::vector<Row> parts;
+    if (!textOnly) parts.push_back(toggle("Album cover", "", "##spotifyCover", config.showCover));
+    parts.push_back(toggle("Artist", "", "##spotifyArtist", config.showArtist));
+    if (!textOnly) parts.push_back(toggle("Progress bar", "", "##spotifyProgress", config.showProgress));
+    parts.push_back(toggle("Moving sound bars", "", "##spotifyBars", config.showBars));
+    group(parts);
+
+    if (config != before) {
+        // The card may have been moved in the game meanwhile.
+        const S latest = overlay.Settings();
+        config.x = latest.x; config.y = latest.y; config.size = latest.size;
+        overlay.Apply(config);
+    }
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+}
+
+void MiscellaneousPage::DrawUnlimitedFlips(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##unlimitedFlips", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto config = backend::LoadUnlimitedFlips();
+    auto save = [&] {
+        std::string error;
+        if (!backend::SaveUnlimitedFlips(config, error)) PushToast(ToastTone::Error, "Unlimited Flips", error.c_str());
+        else PushToast(ToastTone::Success, "Unlimited Flips", "Saved. Applies the next time you launch through RocketSwap.");
+    };
+    const char* enabledHelp = "Flip again in the air as often as you want. Only works in offline Freeplay, never in matches.";
+    const char* keyHelp = "Press it in Freeplay to turn unlimited flips off or on.";
+    const char* textHelp = "Show \"Unlimited Flips ON\" in the corner of the game while it is on.";
+    const char* buttonHelp = "An extra toggle on your controller. Pick a button you don't use while driving.";
+    const float controlWidth = std::min(m.x6l * 4.0f, area.GetWidth() * 0.45f);
+    const auto rowHeight = [&](const char* help, float control) {
+        return ListRowHeight(app::Tr(help), area.GetWidth() - m.xl * 2.0f - control - m.x3l);
+    };
+    const float toggleWidth = ToggleSize().x;
+    const ImRect panel = TakeTop(area, rowHeight(enabledHelp, toggleWidth) + rowHeight(keyHelp, controlWidth) +
+                                           rowHeight(buttonHelp, controlWidth) + rowHeight(textHelp, toggleWidth) + m.md * 2.0f);
+    Surface(panel);
+    ImRect body = Inset(panel, 0.0f, m.md);
+    const auto rowControl = [&](const char* label, const char* help, float width, float height) {
+        const ImRect row = TakeTop(body, rowHeight(help, width));
+        if (row.Min.y > panel.Min.y + m.md) RowDivider(row, m.xl);
+        return ListRow(row, label, help, width, false, height);
+    };
+    if (Toggle("##flipsEnabled", rowControl("Enable Unlimited Flips", enabledHelp, toggleWidth, ToggleSize().y), config.enabled))
+        save();
+    const auto indexOf = [](const auto& choices, const std::string& value) {
+        return static_cast<int>(std::find(std::begin(choices), std::end(choices), value) - std::begin(choices));
+    };
+    int key = indexOf(backend::kUnlimitedFlipsKeys, config.key);
+    if (Dropdown("##flipsKey", rowControl("Toggle key", keyHelp, controlWidth, DropdownHeight()),
+                 {std::begin(backend::kUnlimitedFlipsKeys), std::end(backend::kUnlimitedFlipsKeys)}, key)) {
+        config.key = backend::kUnlimitedFlipsKeys[key];
+        save();
+    }
+    int button = indexOf(backend::kUnlimitedFlipsButtons, config.button);
+    if (Dropdown("##flipsButton", rowControl("Controller button", buttonHelp, controlWidth, DropdownHeight()),
+                 {"None", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Left stick click", "Right stick click"}, button)) {
+        config.button = backend::kUnlimitedFlipsButtons[button];
+        save();
+    }
+    if (Toggle("##flipsText", rowControl("Show text in game", textHelp, toggleWidth, ToggleSize().y), config.showText))
+        save();
     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
 }
 
@@ -1384,7 +1677,7 @@ void MiscellaneousPage::DrawInputOverlay(const ImRect& content, PageContext& con
     const float scale = theme::Active().scale();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##inputOverlay", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), std::round(900.0f * scale));
+    ImRect area = NestedColumn(content.GetWidth());
     ImRect panel = TakeTop(area, std::round(590.0f * scale)); Surface(panel);
     ImRect body = Inset(panel, m.x3l, m.xxl); ImDrawList* dl = ImGui::GetWindowDrawList();
     draw::TextIn(dl, type::Role::SectionTitle,

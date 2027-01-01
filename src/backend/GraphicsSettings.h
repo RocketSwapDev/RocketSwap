@@ -7,6 +7,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 namespace rs::graphics {
 namespace fs = std::filesystem;
@@ -76,6 +77,53 @@ inline Values Preset(int index) {
     return v;
 }
 
+// Replaces the whole file at once, so the game never sees half of it.
+inline void Write(const fs::path& path, const std::string& bytes) {
+    const auto temp = path.wstring() + L".rs-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    HANDLE out = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (out == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot write to the game config folder.");
+    DWORD count = 0;
+    const bool ok = WriteFile(out, bytes.data(), static_cast<DWORD>(bytes.size()), &count, nullptr)
+                 && count == bytes.size() && FlushFileBuffers(out);
+    CloseHandle(out);
+    if (!ok || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        DeleteFileW(temp.c_str());
+        throw std::runtime_error("Cannot save graphics settings. Check file permissions.");
+    }
+}
+
+// Value range of `name` in [SystemSettings], or {npos, 0} when it is not there.
+inline std::pair<size_t, size_t> FindSetting(const std::string& data, const std::string& name) {
+    bool active = false;
+    for (size_t pos = data.starts_with("\xEF\xBB\xBF") ? 3 : 0; pos < data.size();) {
+        const size_t end = (std::min)(data.find('\n', pos), data.size());
+        if (data[pos] == '[') active = data.compare(pos, 16, "[SystemSettings]") == 0;
+        else if (active && data.compare(pos, name.size() + 1, name + "=") == 0) {
+            const size_t first = pos + name.size() + 1;
+            return {first, (std::min)(end, data.find_first_of(" \t\r;#", first)) - first};
+        }
+        pos = end + 1;
+    }
+    return {std::string::npos, 0};
+}
+
+inline bool IsFullscreen(const std::string& data) {
+    const auto [at, size] = FindSetting(data, "Fullscreen");
+    return at != std::string::npos && size == 4 && _strnicmp(data.data() + at, "True", 4) == 0;
+}
+
+// Exclusive fullscreen leaves no room for overlays; borderless fills the same screen.
+inline void SwitchToBorderless(const fs::path& path, bool running) {
+    if (running) throw std::runtime_error("Close Rocket League first.");
+    auto data = Read(path);
+    for (const auto& [name, value] : {std::pair{"Fullscreen", "False"}, {"Borderless", "True"}}) {
+        const auto [at, size] = FindSetting(data, name);
+        if (at == std::string::npos) throw std::runtime_error("Choose Borderless in Rocket League's video settings.");
+        data.replace(at, size, value);
+    }
+    Write(path, data);
+}
+
 struct Config {
     fs::path path;
     std::string original;
@@ -108,17 +156,7 @@ struct Config {
                 throw std::runtime_error("Could not back up the original graphics settings.");
             auto backup = Read(Backup());
             Parse(backup);
-            const auto temp = path.wstring() + L".rs-" + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-            HANDLE out = CreateFileW(temp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
-            if (out == INVALID_HANDLE_VALUE) throw std::runtime_error("Cannot write to the game config folder.");
-            DWORD count = 0;
-            const bool ok = WriteFile(out, next.data(), static_cast<DWORD>(next.size()), &count, nullptr)
-                         && count == next.size() && FlushFileBuffers(out);
-            CloseHandle(out);
-            if (!ok || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-                DeleteFileW(temp.c_str());
-                throw std::runtime_error("Cannot save graphics settings. Check file permissions.");
-            }
+            Write(path, next);
         }
         Load(path);
     }
