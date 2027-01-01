@@ -2465,20 +2465,25 @@ def fit_ball_mip_payload(
     from PIL import Image, ImageFilter
 
     ladder = [
-        (1.0, 0.8, 0),
-        (1.0, 1.6, 0),
-        (0.5, 0.0, 0),
-        (0.5, 0.8, 128),
-        (0.5, 1.2, 64),
-        (0.25, 0.0, 64),
-        (0.25, 0.8, 32),
-        (0.125, 0.0, 16),
-        (0.0625, 0.0, 8),
+        (1.0, 0.8, 0, Image.Resampling.BILINEAR),
+        (1.0, 1.6, 0, Image.Resampling.BILINEAR),
+        (0.5, 0.0, 0, Image.Resampling.BILINEAR),
+        (0.5, 0.8, 128, Image.Resampling.BILINEAR),
+        (0.5, 1.2, 64, Image.Resampling.BILINEAR),
+        (0.25, 0.0, 64, Image.Resampling.BILINEAR),
+        (0.25, 0.8, 32, Image.Resampling.BILINEAR),
+        (0.125, 0.0, 16, Image.Resampling.BILINEAR),
+        (0.0625, 0.0, 8, Image.Resampling.BILINEAR),
+        # Bilinear interpolation can reintroduce gradients in every DXT block.
+        # Try flat blocks only after all smoother candidates exceed the slot.
+        (0.25, 0.0, 64, Image.Resampling.NEAREST),
+        (0.125, 0.0, 16, Image.Resampling.NEAREST),
+        (0.0625, 0.0, 8, Image.Resampling.NEAREST),
     ]
     last_len = 0
     with Image.open(diffuse) as src:
         base = src.convert("RGB")
-        for idx, (scale, blur, colors) in enumerate(ladder):
+        for idx, (scale, blur, colors, upscale) in enumerate(ladder):
             img = base
             sw = max(4, int(round(width * scale)))
             sh = max(4, int(round(height * scale)))
@@ -2489,7 +2494,7 @@ def fit_ball_mip_payload(
             if colors > 0:
                 img = img.quantize(colors=colors, method=Image.Quantize.FASTOCTREE, dither=Image.Dither.NONE).convert("RGB")
             if img.size != (width, height):
-                img = img.resize((width, height), Image.Resampling.BILINEAR)
+                img = img.resize((width, height), upscale)
             candidate = work_dir / f"ball_fit_{width}x{height}_{idx}.png"
             img.save(candidate)
             raw_texture = encode_texture_mip(
