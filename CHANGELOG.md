@@ -1,5 +1,6 @@
 # Unreleased
 
+- Added **Unlimited Flips** (**Miscellaneous -> Unlimited Flips**): flip again in the air as often as you want, with no cooldown. Turn it off or on while you play with a key (`F3` by default) or a controller button, and hide the in-game text if you like. It only works in offline Freeplay, never in matches.
 - RocketSwap now reads who is wearing a title from a file instead of asking its server each time, which means much less server traffic. Your own title still changes right away. Another player's title can take about 1.5 minutes longer to appear, change or disappear.
 - Fixed **Restore** and the next launch putting an older `TAGame.upk` back over the new one when a December Rocket League update installed while item swaps were still active, for example after a crash.
 - Error reports for a skipped start screen (`RS-L02`) now include the reason, so we can find the cause.

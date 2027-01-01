@@ -50,8 +50,16 @@ constexpr NeutralRamp kBlackout{
     0xF0F0F0, 0xBDBDBD, 0x929292, 0x606060,
 };
 
+// Near-black with barely lifted cards: outlines do the separating, not fills.
+constexpr NeutralRamp kOnyx{
+    0x0E0E10, 0x0E0E10, 0x151517, 0x1C1C1F, 0x242428, 0x19191B, 0x111113,
+    0x232326, 0x2E2E32, 0x46464B,
+    0xF0F0F2, 0xBCBCBF, 0x8E8E93, 0x626267,
+};
+
 const NeutralRamp& RampFor(Surface surface) {
     switch (surface) {
+        case Surface::Onyx: return kOnyx;
         case Surface::Midnight:
         case Surface::Arctic:
         case Surface::Cobalt:
@@ -185,6 +193,10 @@ const std::vector<AccentOption>& AccentOptions() {
         {"amber", "Amber", 0xE5B366},
         {"rose", "Rose", 0xEC97AA},
         {"silver", "Silver", 0xC7CAD1},
+        {"white", "White", 0xF0F0F2},
+        {"cobalt", "Cobalt", 0x5B96FA},
+        {"orchid", "Orchid", 0xCB62DC},
+        {"tangerine", "Tangerine", 0xF08A2E},
     };
     return options;
 }
@@ -201,33 +213,29 @@ const AccentOption& AccentById(const std::string& id) {
 
 const std::vector<SurfaceOption>& SurfaceOptions() {
     static const std::vector<SurfaceOption> options = {
-        {Surface::Midnight, "deep-dark", "Deep Dark", 0xAD9BE6},
+        {Surface::Onyx, "onyx", "Onyx", "Outlined cards, soft corners and the Geist font.", "white",
+         {/*outlinedNav=*/true, /*splitHeader=*/true, /*pillTabs=*/true, /*geistFont=*/true, /*quietFields=*/true}},
     };
     return options;
 }
 
-namespace {
 const SurfaceOption& OptionForSurface(Surface surface) {
     const auto& options = SurfaceOptions();
     const auto option = std::find_if(options.begin(), options.end(),
         [surface](const SurfaceOption& candidate) { return candidate.value == surface; });
     return option == options.end() ? options.front() : *option;
 }
-}  // namespace
 
 unsigned int AccentForSurface(Surface surface) {
-    return OptionForSurface(surface).accent;
+    return AccentById(OptionForSurface(surface).accentId).rgb;
 }
 
 // ---------------------------------------------------------------------------
 // Theme
 // ---------------------------------------------------------------------------
 
-void Theme::Rebuild(Surface surface, unsigned int accentRgb, float displayScale) {
-    surfaceVariant_ = surface;
-    accentRgb_ = accentRgb;
-    scale_ = std::clamp(displayScale, 0.75f, 4.0f);
-
+static Palette PaletteFor(Surface surface, unsigned int accentRgb) {
+    const bool onyx = surface == Surface::Onyx;
     const NeutralRamp& ramp = RampFor(surface);
     Palette p{};
 
@@ -270,10 +278,10 @@ void Theme::Rebuild(Surface surface, unsigned int accentRgb, float displayScale)
         return std::array<ImU32, 3>{Hex(rgb), Flatten(p.canvas, Hex(rgb, 0.13f)),
                                     Flatten(p.canvas, Hex(rgb, 0.30f))};
     };
-    const auto success = status(0x3FBF7F);
-    const auto warning = status(0xE0A244);
-    const auto error = status(0xF2646C);
-    const auto info = status(0x4EA8DE);
+    const auto success = status(onyx ? 0x43C78C : 0x3FBF7F);
+    const auto warning = status(onyx ? 0xEDB545 : 0xE0A244);
+    const auto error = status(onyx ? 0xFF5F6D : 0xF2646C);
+    const auto info = status(onyx ? 0x5B96FA : 0x4EA8DE);
     p.success = success[0]; p.successSubtle = success[1]; p.successBorder = success[2];
     p.warning = warning[0]; p.warningSubtle = warning[1]; p.warningBorder = warning[2];
     p.error = error[0]; p.errorSubtle = error[1]; p.errorBorder = error[2];
@@ -286,9 +294,31 @@ void Theme::Rebuild(Surface surface, unsigned int accentRgb, float displayScale)
     p.scrollbarHover = Hex(ramp.textTertiary, 0.85f);
     p.skeleton = Flatten(p.surface, Hex(0xFFFFFF, 0.05f));
 
-    palette_ = p;
+    return p;
+}
+
+void Theme::Rebuild(Surface surface, unsigned int accentRgb, float displayScale) {
+    surfaceVariant_ = surface;
+    accentRgb_ = accentRgb;
+    scale_ = std::clamp(displayScale, 0.75f, 4.0f);
+    look_ = OptionForSurface(surface).look;
+    palette_ = PaletteFor(surface, accentRgb);
 
     metrics_ = Metrics{};
+    if (surface == Surface::Onyx) {
+        metrics_.radiusXs = 4.0f;
+        metrics_.radiusSm = 8.0f;
+        metrics_.radiusMd = 10.0f;
+        metrics_.radiusLg = 14.0f;
+        metrics_.radiusXl = 18.0f;
+        metrics_.sidebarWidth = 204.0f;
+        metrics_.sidebarCollapsedWidth = 54.0f;
+        metrics_.topBarHeight = 50.0f;
+        metrics_.navItemHeight = 32.0f;
+        // One column width for every page, so nothing jumps sideways between them.
+        metrics_.pageMaxWidth = 1400.0f;
+        metrics_.pageWideMaxWidth = 1400.0f;
+    }
     metrics_.ApplyScale(scale_);
 }
 

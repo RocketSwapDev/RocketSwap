@@ -1336,6 +1336,8 @@ void EquipItemsPage::Draw(const ImRect& content, PageContext& context) {
     std::vector<TabItem> equippedTabs = {{"Items", -1}, {"Spawned Items", spawnedItemCount},
                                          {"Spawned Titles", spawnedTitleCount},
                                          {"Title Swaps", static_cast<int>(preparedTitles.size())}};
+    PageHeader(TakeTop(categoryArea, PageHeaderHeight(app::PageDescription(app::PageId::EquipItems), categoryArea.GetWidth())),
+               "Equip Items", app::PageDescription(app::PageId::EquipItems));
     Tabs("##equippedCategories", TakeTop(categoryArea, TabsHeight()), equippedTabs, equippedCategory);
     SkipTop(categoryArea, m.xl);
     if (equippedCategory == 3) {
@@ -1635,21 +1637,20 @@ void EquipItemsPage::Draw(const ImRect& content, PageContext& context) {
 
     // --- loadout selector --------------------------------------------------
     {
-        std::vector<std::string> labels;
+        std::vector<TabItem> labels;
         int selected = 0;
         for (size_t i = 0; i < loadouts.size(); ++i) {
-            labels.push_back(loadouts[i].name);
+            labels.push_back({loadouts[i].name});
             if (loadouts[i].id == state.equip.loadoutId) {
                 selected = static_cast<int>(i);
             }
         }
-        const ImRect row = TakeTop(area, SegmentedHeight());
-        SegmentedOptions options;
+        const ImRect row = TakeTop(area, TabsHeight());
         const float segmentedWidth =
-            std::min(width, std::max(SegmentedWidth(labels, options), 240.0f * scale));
-        if (SegmentedControl("##loadouts",
+            std::min(width, std::max(TabsWidth(labels), 240.0f * scale));
+        if (Tabs("##loadouts",
                              ImRect(row.Min.x, row.Min.y, row.Min.x + segmentedWidth, row.Max.y),
-                             labels, selected, options)) {
+                             labels, selected)) {
             state.equip.loadoutId = loadouts[static_cast<size_t>(selected)].id;
         }
 

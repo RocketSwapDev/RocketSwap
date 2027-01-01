@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "app/Localization.h"
 #include "ui/components/IconButton.h"
 #include "ui/core/Anim.h"
 #include "ui/core/Draw.h"
@@ -58,10 +59,11 @@ struct FieldPaint {
     float focus = 0.0f;
 };
 
-FieldPaint PaintFrame(const char* id, const ImRect& bounds, bool disabled) {
+FieldPaint PaintFrame(const char* id, const ImRect& bounds, bool disabled, bool bare = false) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const theme::Palette& c = theme::C();
     const float rounding = theme::M().radiusSm;
+    const bool quiet = theme::Active().look().quietFields;
 
     const ImGuiID inputId = ImGui::GetID(id);
     const bool active = ImGui::GetActiveID() == inputId;
@@ -76,12 +78,14 @@ FieldPaint PaintFrame(const char* id, const ImRect& bounds, bool disabled) {
                                 : theme::Mix(c.surfaceInset, c.surfaceRaised, hover * 0.34f);
     const ImU32 border = disabled
                              ? c.borderSubtle
-                             : theme::Mix(theme::Mix(c.border, c.borderStrong, hover), c.accent,
-                                          focus);
+                             : theme::Mix(theme::Mix(c.border, c.borderStrong, hover),
+                                          quiet ? theme::Mix(c.borderStrong, c.accent, 0.35f) : c.accent, focus);
 
-    draw::Rect(dl, bounds, fill, rounding);
-    draw::RectOutline(dl, bounds, border, rounding);
-    draw::FocusRing(dl, bounds, rounding, focus);
+    if (!bare) {
+        draw::Rect(dl, bounds, fill, rounding);
+        draw::RectOutline(dl, bounds, border, rounding);
+        if (!quiet) draw::FocusRing(dl, bounds, rounding, focus);
+    }
 
     FieldPaint paint;
     paint.box = bounds;
@@ -107,6 +111,7 @@ bool RunInput(const char* id, const ImRect& textBox, std::string& value, const c
         flags |= ImGuiInputTextFlags_ReadOnly;
     }
 
+    placeholder = app::Tr(placeholder);
     bool changed = false;
     ImGui::BeginDisabled(disabled);
     if (placeholder != nullptr && *placeholder != '\0') {
@@ -140,7 +145,7 @@ bool SearchField(const char* id, const ImRect& bounds, std::string& value,
     const theme::Palette& c = theme::C();
     const ImRect box = Snap(bounds);
 
-    const FieldPaint paint = PaintFrame(id, box, options.disabled);
+    const FieldPaint paint = PaintFrame(id, box, options.disabled, options.bare);
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
     const float padX = m.lg - 1.0f;

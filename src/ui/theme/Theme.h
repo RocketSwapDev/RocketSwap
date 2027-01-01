@@ -178,6 +178,7 @@ enum class Surface {
     DeepSpace,
     MidnightTeal,
     Gunmetal,
+    Onyx,
     COUNT_,
 };
 
@@ -190,14 +191,27 @@ struct AccentOption {
 const std::vector<AccentOption>& AccentOptions();
 const AccentOption& AccentById(const std::string& id);
 
+// Structural traits a theme can switch on top of its palette. Everything is off
+// in the default theme, so a new theme never changes how the others look.
+struct Look {
+    bool outlinedNav = false;  // outlined selection plate instead of an accent marker
+    bool splitHeader = false;  // logo above the sidebar, breadcrumb, search on the right
+    bool pillTabs = false;     // filled pill behind the selected tab instead of an underline
+    bool geistFont = false;    // Geist instead of Inter
+    bool quietFields = false;  // typing brightens the field border instead of adding a ring
+};
+
 struct SurfaceOption {
     Surface value;
     const char* id;
     const char* label;
-    unsigned int accent;
+    const char* description;
+    const char* accentId;  // accent applied together with the theme
+    Look look;
 };
 
 const std::vector<SurfaceOption>& SurfaceOptions();
+const SurfaceOption& OptionForSurface(Surface surface);
 unsigned int AccentForSurface(Surface surface);
 
 // ---------------------------------------------------------------------------
@@ -215,6 +229,7 @@ public:
     Motion& motion() { return motion_; }
     const Motion& motion() const { return motion_; }
 
+    const Look& look() const { return look_; }
     float scale() const { return scale_; }
     Surface surface() const { return surfaceVariant_; }
     unsigned int accentRgb() const { return accentRgb_; }
@@ -226,6 +241,7 @@ private:
     Palette palette_{};
     Metrics metrics_{};
     Motion motion_{};
+    Look look_{};
     Surface surfaceVariant_ = Surface::Charcoal;
     unsigned int accentRgb_ = kWorkspaceAccent;
     float scale_ = 1.0f;

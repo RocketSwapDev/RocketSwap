@@ -3,6 +3,7 @@
 #include "backend/ArenaColors.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/LobbyBackgrounds.h"
 #include "backend/MatchMap.h"
 #include "backend/NativeUnderglow.h"
@@ -32,6 +33,7 @@
 #include "ui/components/Button.h"
 #include "ui/components/ColorWheel.h"
 #include "ui/components/SearchField.h"
+#include "app/Localization.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/Slider.h"
@@ -211,19 +213,20 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     for (const int index : order) {
         if (pluginCategory_ != 0 && static_cast<int>(tools[index].category) != pluginCategory_) continue;
         if (!containsIgnoreCase(tools[index].label, pluginSearch_) &&
+            !containsIgnoreCase(app::Tr(tools[index].label), pluginSearch_) &&
             !containsIgnoreCase(tools[index].description, pluginSearch_)) {
             continue;
         }
         filteredOrder.push_back(index);
     }
 
-    static const std::vector<std::string> kPluginCategories{
-        "All plugins", "Visuals", "Gameplay", "Utility"
+    const std::vector<std::string> kPluginCategories{
+        app::Tr("All plugins"), app::Tr("Visuals"), app::Tr("Gameplay"), app::Tr("Utility")
     };
 
     area.Max.y = content.Max.y - m.pagePadY;
     if (area.GetWidth() >= 880.0f * theme::Active().scale()) {
-        ImRect navigation = TakeLeft(area, 196.0f * theme::Active().scale());
+        ImRect navigation = TakeLeft(area, 204.0f * theme::Active().scale());
         area.Min.x += m.xl;
         SearchFieldOptions searchOpts;
         searchOpts.placeholder = "Search plugins";
@@ -235,13 +238,24 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         if (BeginScrollArea("##miscNavigation", navigation.GetSize())) {
             auto* dl = ImGui::GetWindowDrawList();
             const ImVec2 origin = ImGui::GetCursorScreenPos();
-            ImRect list(origin.x, origin.y, origin.x + navigation.GetWidth() - m.sm, origin.y + 1.e5f);
+            ImRect list(origin.x, origin.y, origin.x + navigation.GetWidth() - m.lg, origin.y + 1.e5f);
             if (filteredOrder.empty()) {
                 const ImRect emptyRow = TakeTop(list, m.navItemHeight);
                 draw::TextIn(dl, type::Role::Caption, Inset(emptyRow, m.md, 0.0f),
                              theme::C().textTertiary, "No matching plugins");
             }
+            static constexpr const char* kGroupNames[] = {"Visuals", "Gameplay", "Utility"};
+            for (int group = 1; group <= 3; ++group) {
+            bool heading = pluginCategory_ == 0;
             for (const int index : filteredOrder) {
+                if (static_cast<int>(tools[index].category) != group) continue;
+                if (heading) {
+                    heading = false;
+                    if (list.Min.y > origin.y) SkipTop(list, m.lg);
+                    draw::TextIn(dl, type::Role::Caption, Inset(TakeTop(list, type::LineHeight(type::Role::Caption)), m.md, 0.0f),
+                                 theme::C().textTertiary, app::Tr(kGroupNames[group - 1]));
+                    SkipTop(list, m.xs);
+                }
                 ImGui::PushID(index);
                 const ImRect row = TakeTop(list, m.navItemHeight);
                 const auto hit = Interactive("##miscTool", row);
@@ -252,10 +266,17 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
                 if (!hit.visible) continue;
                 const auto& c = theme::C();
                 const bool active = selectedTab_ == index;
-                draw::Rect(dl, row, active ? c.navSelected : theme::WithAlpha(c.navHover, hit.hover), m.radiusSm);
+                if (active) draw::Panel(dl, row, c.surfaceRaised, c.border, m.radiusSm);
+                else draw::Rect(dl, row, theme::WithAlpha(c.navHover, hit.hover), m.radiusSm);
                 draw::FocusRing(dl, row, m.radiusSm, hit.focus);
-                draw::TextIn(dl, type::Role::Label, Inset(row, m.md, 0.0f),
-                             active ? c.accent : c.textSecondary, tools[index].label);
+                ImRect label = Inset(row, m.md, 0.0f);
+                const ImU32 resting = theme::Mix(c.textTertiary, c.textPrimary, hit.hover);
+                icons::DrawCentered(dl, tools[index].icon, TakeLeft(label, m.iconMd).GetCenter(), m.iconMd,
+                                    active ? c.accent : resting);
+                label.Min.x += m.md;
+                draw::TextIn(dl, active ? type::Role::BodyStrong : type::Role::NavItem, label,
+                             active ? c.textPrimary : resting, app::Tr(tools[index].label));
+            }
             }
             ReserveTo(list.Min.y);
         }
@@ -271,7 +292,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
         labels.reserve(filteredOrder.size());
         int pickIdx = 0;
         for (int i = 0; i < static_cast<int>(filteredOrder.size()); ++i) {
-            labels.emplace_back(tools[filteredOrder[i]].label);
+            labels.emplace_back(app::Tr(tools[filteredOrder[i]].label));
             if (filteredOrder[i] == selectedTab_) pickIdx = i;
         }
         if (labels.empty()) labels.emplace_back("No matching plugins");
@@ -283,8 +304,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     }
 
     const auto& active = tools[selectedTab_];
-    ImRect heading = PageContentRect(area);
-    heading.Min.y = area.Min.y;
+    ImRect heading = area;
     const float headerHeight = SectionHeadingHeight(active.label, active.description, heading.GetWidth());
     heading.Max.y = heading.Min.y + headerHeight;
     SectionHeading(heading, active.label, active.description);
@@ -314,6 +334,7 @@ void MiscellaneousPage::Draw(const ImRect& content, PageContext& context) {
     else if (selectedTab_ == 23) DrawAerialTrainer(area, context);
     else if (selectedTab_ == 24) DrawFakeCredits(area, context);
     else if (selectedTab_ == 25) DrawFakeDrops(area, context);
+    else if (selectedTab_ == 26) DrawUnlimitedFlips(area, context);
 
 }
 
@@ -621,6 +642,57 @@ void MiscellaneousPage::DrawAerialTrainer(const ImRect& content, PageContext&) {
     const ImRect credit = TakeTop(area, std::round(20.f * theme::Active().scale()));
     draw::TextIn(ImGui::GetWindowDrawList(), type::Role::Caption, Inset(credit, m.xl, 0.0f), theme::C().textSecondary,
                  "Concept by TKO.");
+    ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
+}
+
+void MiscellaneousPage::DrawUnlimitedFlips(const ImRect& content, PageContext&) {
+    const auto& m = theme::M();
+    ImGui::SetCursorScreenPos(content.Min);
+    if (!BeginScrollArea("##unlimitedFlips", content.GetSize())) { EndScrollArea(); return; }
+    ImRect area = MiscToolColumn(content.GetWidth());
+    auto config = backend::LoadUnlimitedFlips();
+    auto save = [&] {
+        std::string error;
+        if (!backend::SaveUnlimitedFlips(config, error)) PushToast(ToastTone::Error, "Unlimited Flips", error.c_str());
+        else PushToast(ToastTone::Success, "Unlimited Flips", "Saved. Applies the next time you launch through RocketSwap.");
+    };
+    const char* enabledHelp = "Flip again in the air as often as you want. Only works in offline Freeplay, never in matches.";
+    const char* keyHelp = "Press it in Freeplay to turn unlimited flips off or on.";
+    const char* textHelp = "Show \"Unlimited Flips ON\" in the corner of the game while it is on.";
+    const char* buttonHelp = "An extra toggle on your controller. Pick a button you don't use while driving.";
+    const float controlWidth = std::min(m.x6l * 4.0f, area.GetWidth() * 0.45f);
+    const auto rowHeight = [&](const char* help, float control) {
+        return ListRowHeight(app::Tr(help), area.GetWidth() - m.xl * 2.0f - control - m.x3l);
+    };
+    const float toggleWidth = ToggleSize().x;
+    const ImRect panel = TakeTop(area, rowHeight(enabledHelp, toggleWidth) + rowHeight(keyHelp, controlWidth) +
+                                           rowHeight(buttonHelp, controlWidth) + rowHeight(textHelp, toggleWidth) + m.md * 2.0f);
+    Surface(panel);
+    ImRect body = Inset(panel, 0.0f, m.md);
+    const auto rowControl = [&](const char* label, const char* help, float width, float height) {
+        const ImRect row = TakeTop(body, rowHeight(help, width));
+        if (row.Min.y > panel.Min.y + m.md) RowDivider(row, m.xl);
+        return ListRow(row, label, help, width, false, height);
+    };
+    if (Toggle("##flipsEnabled", rowControl("Enable Unlimited Flips", enabledHelp, toggleWidth, ToggleSize().y), config.enabled))
+        save();
+    const auto indexOf = [](const auto& choices, const std::string& value) {
+        return static_cast<int>(std::find(std::begin(choices), std::end(choices), value) - std::begin(choices));
+    };
+    int key = indexOf(backend::kUnlimitedFlipsKeys, config.key);
+    if (Dropdown("##flipsKey", rowControl("Toggle key", keyHelp, controlWidth, DropdownHeight()),
+                 {std::begin(backend::kUnlimitedFlipsKeys), std::end(backend::kUnlimitedFlipsKeys)}, key)) {
+        config.key = backend::kUnlimitedFlipsKeys[key];
+        save();
+    }
+    int button = indexOf(backend::kUnlimitedFlipsButtons, config.button);
+    if (Dropdown("##flipsButton", rowControl("Controller button", buttonHelp, controlWidth, DropdownHeight()),
+                 {"None", "D-pad up", "D-pad down", "D-pad left", "D-pad right", "Left stick click", "Right stick click"}, button)) {
+        config.button = backend::kUnlimitedFlipsButtons[button];
+        save();
+    }
+    if (Toggle("##flipsText", rowControl("Show text in game", textHelp, toggleWidth, ToggleSize().y), config.showText))
+        save();
     ReserveTo(area.Min.y + PageBottomPadding()); EndScrollArea();
 }
 
@@ -1384,7 +1456,7 @@ void MiscellaneousPage::DrawInputOverlay(const ImRect& content, PageContext& con
     const float scale = theme::Active().scale();
     ImGui::SetCursorScreenPos(content.Min);
     if (!BeginScrollArea("##inputOverlay", content.GetSize())) { EndScrollArea(); return; }
-    ImRect area = PageColumn(content.GetWidth(), std::round(900.0f * scale));
+    ImRect area = NestedColumn(content.GetWidth());
     ImRect panel = TakeTop(area, std::round(590.0f * scale)); Surface(panel);
     ImRect body = Inset(panel, m.x3l, m.xxl); ImDrawList* dl = ImGui::GetWindowDrawList();
     draw::TextIn(dl, type::Role::SectionTitle,

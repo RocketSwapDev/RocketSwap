@@ -107,6 +107,22 @@ enum class Icon {
     Layers,
     EyeOff,
     Gift,  // Crates
+    Tiles,      // four filled tiles
+    UserGroup,  // three people
+    SoftGear,   // six-lobed gear
+    PanelLeft,     // window with a side panel
+    ExpandCorners, // softer maximize / restore pair
+    ShrinkCorners,
+    Chat,
+    Camera,
+    Speaker,
+    Wheel,
+    Car,
+    Headlight,
+    Flame,
+    CarSide,
+    Rim,
+    Infinity,
     COUNT_
 };
 

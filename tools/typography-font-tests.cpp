@@ -42,6 +42,12 @@ int main(int argc, char** argv) {
         Require(named(faces.semibold, "Inter-SemiBold.ttf"), "Bundled bold fallback failed");
         Require(named(faces.display, "InterDisplay-SemiBold.ttf"), "Bundled display fallback failed");
     });
+    test([&] {
+        const auto faces = rs::type::LoadFaces(bundled, root / "missing-system-fonts", rs::type::Family::Geist);
+        Require(named(faces.regular, "Geist-Regular.ttf") && named(faces.medium, "Geist-Medium.ttf") &&
+                named(faces.semibold, "Geist-SemiBold.ttf") && faces.display == faces.medium,
+                "Bundled Geist faces failed");
+    });
     fs::remove(relocated / "arialbd.ttf");
     test([&] {
         const auto faces = rs::type::LoadFaces(bundled, relocated);

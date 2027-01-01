@@ -36,22 +36,26 @@ enum class Role {
     COUNT_
 };
 
+// Bundled typeface. A custom font chosen by the user always wins over it.
+enum class Family { Inter, Geist };
+
 struct Style {
     ImFont* font = nullptr;
     float size = 13.0f;      // unscaled; ImGui applies the DPI factor
     float tracking = 0.0f;   // extra px between glyphs at 1x
     float lineHeight = 1.45f;
     bool uppercase = false;
+    bool exactAdvance = false;  // tracked text keeps fractional glyph widths
 };
 
-// Loads Inter from <assets>/fonts, falling back to the system UI font when the
+// Loads the bundled family from <assets>/fonts, falling back to the system UI font when the
 // bundled files are unavailable. Returns false and fills `error` if no usable
 // font could be loaded at all.
 bool LoadFonts(const std::string& assetsDir, std::string* error,
-               const std::string& customFontPath = {});
+               const std::string& customFontPath = {}, Family family = Family::Inter);
 
 bool ReloadFonts(const std::string& assetsDir, const std::string& customFontPath,
-                 std::string* error = nullptr);
+                 std::string* error = nullptr, Family family = Family::Inter);
 
 const Style& Get(Role role);
 

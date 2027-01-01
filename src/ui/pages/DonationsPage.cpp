@@ -45,7 +45,7 @@ void DonationsPage::Draw(const ImRect& content, PageContext& context) {
         EndScrollArea();
         return;
     }
-    ImRect area = PageColumn(content.GetWidth(), 1040.0f * scale);
+    ImRect area = PageColumn(content.GetWidth());
     ImDrawList* dl = ImGui::GetWindowDrawList();
     PageHeader(TakeTop(area, PageHeaderHeight(nullptr, area.GetWidth())), "Donate", nullptr);
     SkipTop(area, m.x4l);

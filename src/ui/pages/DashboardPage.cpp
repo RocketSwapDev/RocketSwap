@@ -110,7 +110,7 @@ void DrawQuickAccess(ImRect& area, PageContext& context) {
         const ImRect iconBox = LeftCenter(TakeLeft(text, iconSize), ImVec2(iconSize, iconSize));
         draw::Rect(dl, iconBox, c.accentSubtle, m.radiusSm);
         const NavEntry& entry = NavEntryFor(shortcut.page);
-        const auto artwork = entry.imagePath ? context.Image(entry.imagePath) : platform::Texture{};
+        const auto artwork = entry.imagePath && !theme::Active().look().outlinedNav ? context.Image(entry.imagePath) : platform::Texture{};
         if (artwork.valid())
             draw::ImageContain(dl, artwork.id, artwork.size, Inset(iconBox, m.md));
         else
@@ -140,7 +140,9 @@ void DrawQuickAccess(ImRect& area, PageContext& context) {
 
 void DashboardPage::Draw(const ImRect& content, PageContext& context) {
     ImGui::SetCursorScreenPos(content.Min);
-    if (!BeginScrollArea("##dashboardScroll", content.GetSize())) {
+    ScrollAreaOptions scroll;
+    scroll.showBar = false;
+    if (!BeginScrollArea("##dashboardScroll", content.GetSize(), scroll)) {
         EndScrollArea();
         return;
     }

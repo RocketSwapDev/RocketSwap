@@ -40,7 +40,11 @@ void DrawTracked(ImDrawList* dl, const type::Style& style, ImVec2 pos, ImU32 col
             ++next;  // stay on UTF-8 code point boundaries
         }
         dl->AddText(pos, color, c, next);
-        pos.x += ImGui::CalcTextSize(c, next).x + tracking;
+        // CalcTextSize rounds up to whole pixels, which loosens every letter a little.
+        const float advance = style.exactAdvance
+            ? ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, 0.0f, c, next).x
+            : ImGui::CalcTextSize(c, next).x;
+        pos.x += advance + tracking;
         c = next;
     }
 }

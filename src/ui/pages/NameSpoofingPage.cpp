@@ -110,7 +110,11 @@ void NameSpoofingPage::Draw(const ImRect& content, PageContext& context) {
         "Replaces the display name Epic returns for your account — only on this PC, only for "
         "Rocket League.");
 
-    ImRect panel = TakeTop(area, std::round(340.0f * scale));
+    const bool showHint = enabled_ && !complete;
+    const float toggleH = type::LineHeight(type::Role::BodyStrong) + m.xxs + type::LineHeight(type::Role::Secondary);
+    const float hintH = showHint ? m.sm + type::LineHeight(type::Role::Caption) : 0.0f;
+    ImRect panel = TakeTop(area, std::round(m.xl * 2.0f + type::LineHeight(type::Role::BodyStrong) + m.lg +
+                                           SearchFieldHeight() * 2.0f + m.md + m.xl + toggleH + hintH));
     Surface(panel);
     ImRect body = Inset(panel, m.xl, m.xl);
 
@@ -125,10 +129,9 @@ void NameSpoofingPage::Draw(const ImRect& content, PageContext& context) {
                                    : enabled_ ? "Enabled — needs a valid ID and name" : "Off";
         dl->AddCircleFilled(ImVec2(statusRow.Min.x + dot * 0.5f, statusRow.GetCenter().y), dot * 0.5f,
                             col);
-        draw::Text(dl, type::Role::BodyStrong,
-                   ImVec2(statusRow.Min.x + dot + m.sm,
-                          statusRow.GetCenter().y - type::LineHeight(type::Role::BodyStrong) * 0.5f),
-                   active ? c.textPrimary : c.textSecondary, label);
+        statusRow.Min.x += dot + m.sm;
+        draw::TextIn(dl, type::Role::BodyStrong, statusRow,
+                     active ? c.textPrimary : c.textSecondary, label);
         SkipTop(body, m.lg);
     }
 
@@ -222,17 +225,17 @@ void NameSpoofingPage::Draw(const ImRect& content, PageContext& context) {
             }
         }
     }
-    SkipTop(body, m.lg);
+    SkipTop(body, m.xl);
 
     // Primary control: the on/off toggle.
     Toggle("##nameEnabled",
-           ListRow(TakeTop(body, rowH), "Enable name spoofing",
+           ListRow(Inset(TakeTop(body, toggleH), -m.xl, 0.0f), "Enable name spoofing",
                    "Applies at launch and can be updated live in the lobby (server-sided).",
                    ToggleSize().x),
            enabled_);
 
     // Inline hint when enabled but not ready.
-    if (enabled_ && !complete) {
+    if (showHint) {
         SkipTop(body, m.sm);
         ImRect warn = TakeTop(body, type::LineHeight(type::Role::Caption));
         draw::TextIn(dl, type::Role::Caption, warn, c.warning,

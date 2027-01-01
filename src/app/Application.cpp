@@ -6,6 +6,7 @@
 #include "backend/LaunchSupport.h"
 #include "backend/Appearance.h"
 #include "backend/AerialTrainer.h"
+#include "backend/UnlimitedFlips.h"
 #include "backend/CarColors.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
@@ -47,6 +48,7 @@
 #include "app/Uninstall.h"
 #include "app/WorkshopOverlay.h"
 #include "app/LegacyMigration.h"
+#include "app/PreferencesFile.h"
 #include "app/Localization.h"
 
 namespace rs::app {
@@ -72,6 +74,8 @@ bool LooksLikeAssets(const std::filesystem::path& directory) {
            std::filesystem::exists(directory / "images" / "logo.png", ec);
 }
 
+constexpr type::Family kInterfaceFamily = type::Family::Geist;
+
 std::filesystem::path PreferencesPath() {
     wchar_t local[MAX_PATH]{};
     return GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH)
@@ -81,16 +85,17 @@ std::filesystem::path PreferencesPath() {
 
 void LoadPreferences(Preferences& p) {
     try {
-        std::ifstream input(PreferencesPath(), std::ios::binary); nlohmann::json j; input >> j;
+        const auto text = ReadPreferencesText(PreferencesPath());
+        if (!text) return;
+        const auto j = nlohmann::json::parse(*text);
         const int defaultBackground = HolidayEvent::IsChristmasSeason() || NewYear::Now().year
             ? ui::kSnowBackground : ui::kOffBackground;
+        if (const auto accent = j.find("accentColor"); accent != j.end() && accent->is_string())
+            p.accentId = theme::AccentById(accent->get<std::string>()).id;
         const int backgroundVersion = j.value("backgroundOptionsVersion", 0);
         if (backgroundVersion < 6) {
-            p.accentId = "lavender";
             p.animatedBackground = defaultBackground;
         } else {
-            if (const auto accent = j.find("accentColor"); accent != j.end() && accent->is_string())
-                p.accentId = theme::AccentById(accent->get<std::string>()).id;
             const int storedBackground = j.value("animatedBackground", p.animatedBackground);
             p.animatedBackground = (storedBackground >= 0 && storedBackground < ui::kAnimatedBackgroundCount)
                 ? storedBackground : defaultBackground;
@@ -106,12 +111,12 @@ void LoadPreferences(Preferences& p) {
     } catch (...) {}
 }
 
-void SavePreferences(const Preferences& p) {
+// False when Windows would not replace the file, so the caller can try again.
+bool SavePreferences(const Preferences& p, int attempts = 1) {
     try {
-        const auto path = PreferencesPath(); if (path.empty()) return;
-        std::filesystem::create_directories(path.parent_path());
+        const auto path = PreferencesPath(); if (path.empty()) return true;
         nlohmann::json j{{"appearanceStyleVersion",1},{"accent",p.accentId},
-            {"accentColor",p.accentId},{"surface",static_cast<int>(p.surface)},{"themePreset","deep-dark"},
+            {"accentColor",p.accentId},{"surface",static_cast<int>(p.surface)},{"themePreset",theme::OptionForSurface(p.surface).id},
             {"uiScale",1},{"reduceMotion",false},{"showTooltips",true},
             {"language",p.languageIndex},
             {"animatedBackground",p.animatedBackground},
@@ -120,15 +125,8 @@ void SavePreferences(const Preferences& p) {
             {"customFontPath",p.customFontPath},
             {"discordRichPresence",p.discordRichPresence},
             {"automaticCertificateRemoval",p.automaticCertificateRemoval}};
-        // Helpers read preferences during shutdown; publish complete JSON atomically.
-        auto temporary = path; temporary += L".tmp";
-        {
-            std::ofstream output(temporary, std::ios::binary | std::ios::trunc);
-            output << j.dump(2); output.close();
-            if (!output) return;
-        }
-        MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
-    } catch (...) {}
+        return WritePreferencesText(path, j.dump(2), attempts);
+    } catch (...) { return false; }
 }
 
 bool NeedsFirstLaunchGameFolder() {
@@ -366,6 +364,8 @@ bool RevertRocketSwapGameMods(backend::ServiceHub hub, const std::filesystem::pa
         }
     }
 
+    const auto unlimitedFlips = backend::RestoreUnlimitedFlips(assets);
+    if (!unlimitedFlips.first) { ok = false; ui::LogError("Unlimited Flips", unlimitedFlips.second); }
     const auto aerialTrainer = backend::RestoreAerialTrainer(assets);
     if (!aerialTrainer.first) { ok = false; ui::LogError("Aerial Trainer", aerialTrainer.second); }
     const auto customCars = backend::RestoreCustomCars(assets);
@@ -495,7 +495,7 @@ bool Application::Initialize() {
     imguiReady_ = true;
 
     std::string fontError;
-    if (!type::LoadFonts(assetsDir_, &fontError, state_.preferences.customFontPath)) {
+    if (!type::LoadFonts(assetsDir_, &fontError, state_.preferences.customFontPath, kInterfaceFamily)) {
         if (!state_.preferences.customFontPath.empty()) {
             state_.preferences.customFontPath.clear();
             SavePreferences(state_.preferences);
@@ -503,7 +503,7 @@ bool Application::Initialize() {
             if (ImGui::GetIO().Fonts != nullptr) {
                 ImGui::GetIO().Fonts->Clear();
             }
-            if (!type::LoadFonts(assetsDir_, &fontError)) {
+            if (!type::LoadFonts(assetsDir_, &fontError, {}, kInterfaceFamily)) {
                 const std::wstring message(fontError.begin(), fontError.end());
                 MessageBoxW(nullptr, message.c_str(), L"RocketSwap", MB_ICONERROR | MB_OK);
                 return false;
@@ -514,6 +514,8 @@ bool Application::Initialize() {
             return false;
         }
     }
+
+    appliedFont_ = state_.preferences.customFontPath;
 
     SyncThemeWithPreferences(/*force=*/true);
 
@@ -787,6 +789,28 @@ void Application::SyncThemeWithPreferences(bool force) {
     ImGui::GetStyle().FontScaleDpi = scale;
 }
 
+void Application::SyncFontsWithPreferences() {
+    std::string& wanted = state_.preferences.customFontPath;
+    if (wanted == appliedFont_) return;
+    std::string fontErr;
+    if (!type::ReloadFonts(assetsDir_, wanted, &fontErr, kInterfaceFamily)) {
+        if (!appliedFont_.empty() && type::ReloadFonts(assetsDir_, appliedFont_, nullptr, kInterfaceFamily)) {
+            wanted = appliedFont_;
+        } else {
+            wanted.clear();
+            type::ReloadFonts(assetsDir_, {}, nullptr, kInterfaceFamily);
+        }
+        ui::PushToast(ui::ToastTone::Error, "Custom font",
+                      fontErr.empty() ? "Could not load the selected font." : fontErr.c_str());
+    } else if (!wanted.empty()) {
+        ui::PushToast(ui::ToastTone::Success, "Custom font", "Font applied.");
+    } else {
+        ui::PushToast(ui::ToastTone::Success, "Custom font", "Default font restored.");
+    }
+    SavePreferences(state_.preferences);
+    appliedFont_ = wanted;
+}
+
 void Application::RenderFrame() {
     MonitorGameEvents();
     MonitorUpdateCheck();
@@ -838,11 +862,8 @@ int Application::Run() {
         return 1;
     }
     backend::InstallDiagnosticContextProviders();
-    std::string savedAccent = state_.preferences.accentId;
-    std::string savedCustomFont = state_.preferences.customFontPath;
-    int savedBackground = state_.preferences.animatedBackground;
-    bool savedPresencePreference=state_.preferences.discordRichPresence;
-    bool savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+    Preferences savedPreferences = state_.preferences;
+    auto nextPreferenceSave = std::chrono::steady_clock::time_point{};
     auto nextBackgroundFrame = std::chrono::steady_clock::time_point{};
     bool launchUninstaller = false;
     while (window_.PumpMessages()) {
@@ -858,35 +879,12 @@ int Application::Run() {
         // Presence is a background service, not a drawing feature. Starting
         // minimized or minimizing after toggling it must not skip activation.
         discordPresence_.SetEnabled(state_.preferences.discordRichPresence);
-        if (savedCustomFont != state_.preferences.customFontPath) {
-            std::string fontErr;
-            if (!type::ReloadFonts(assetsDir_, state_.preferences.customFontPath, &fontErr)) {
-                if (!savedCustomFont.empty() &&
-                    type::ReloadFonts(assetsDir_, savedCustomFont, nullptr)) {
-                    state_.preferences.customFontPath = savedCustomFont;
-                } else {
-                    state_.preferences.customFontPath.clear();
-                    type::ReloadFonts(assetsDir_, {}, nullptr);
-                }
-                ui::PushToast(ui::ToastTone::Error, "Custom font",
-                              fontErr.empty() ? "Could not load the selected font." : fontErr.c_str());
-            } else if (!state_.preferences.customFontPath.empty()) {
-                ui::PushToast(ui::ToastTone::Success, "Custom font", "Font applied.");
-            } else {
-                ui::PushToast(ui::ToastTone::Success, "Custom font", "Default Inter font restored.");
-            }
-            SavePreferences(state_.preferences);
-            savedCustomFont = state_.preferences.customFontPath;
-        }
-        if(savedPresencePreference!=state_.preferences.discordRichPresence
-            || savedCertificatePreference!=state_.preferences.automaticCertificateRemoval
-            || savedAccent != state_.preferences.accentId
-            || savedBackground != state_.preferences.animatedBackground) {
-            SavePreferences(state_.preferences);
-            savedAccent = state_.preferences.accentId;
-            savedBackground = state_.preferences.animatedBackground;
-            savedPresencePreference=state_.preferences.discordRichPresence;
-            savedCertificatePreference=state_.preferences.automaticCertificateRemoval;
+        SyncFontsWithPreferences();
+        if (const auto now = std::chrono::steady_clock::now();
+            savedPreferences != state_.preferences && now >= nextPreferenceSave) {
+            // A failed save stays pending and is tried again shortly.
+            if (SavePreferences(state_.preferences)) savedPreferences = state_.preferences;
+            else nextPreferenceSave = now + std::chrono::milliseconds(500);
         }
         ui::PollHelperErrors();
         GameFpsOverlay::Instance().Tick();
@@ -981,7 +979,7 @@ void Application::Shutdown() {
     WorkshopOverlay::Instance().SetCatalog(nullptr);
     WorkshopOverlay::Instance().Shutdown();
     GameFpsOverlay::Instance().Shutdown();
-    SavePreferences(state_.preferences);
+    SavePreferences(state_.preferences, 20);
     shell_.Shutdown();
     if (imguiReady_) {
         ImGui_ImplDX11_Shutdown();
