@@ -56,21 +56,23 @@ constexpr Engine kEngines[] = {
       "FSR 3 upscaling is optional.",
       "Nothing.",
       "Bounced light: green grass colors the bottom of a car. Contact shadows: soft shade under cars and in corners. "
-      "Reflections: only on things that are shiny in the game, like cars, the ball and glass. Puddles show cars and the ball, soft and blurry like real water. Light beams: dust under the lamps.",
+      "Reflections: only on things that are shiny in the game, like cars, the ball and glass. Wet and smooth floors show cars, the ball and bright signs, "
+      "soft and blurry like real water. Light beams: dust under the lamps.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It only knows what's on your screen. Things behind you, or hidden behind a car, can't show up in reflections or give off light. "
       "Sun shadows stay the game's own.",
       nullptr, "Medium. About 3 ms per frame at 1440p on a Radeon RX 9070 XT, so 240 FPS can drop to about 140.", kOfflinePlay}},
     {"UE3 Ray Tracing", {kInspired, kOfflineOnly, {"Extremely demanding", BadgeTone::Error}},
-     "UE3 Ray Marched, but the light follows real rays through a 3D copy of the arena.",
+     "The look of UE3 Ray Marched, but light and shadows follow real rays through a 3D copy of the arena.",
      {"RocketSwap rebuilds the arena, the cars and the ball as 3D shapes on your graphics card. Then it shoots rays from the picture through them, and "
-      "the card's ray tracing hardware finds exactly what each ray hits. High shoots 2 light rays and 1 reflection ray for every 4 pixels, Max for "
-      "every single pixel. The last frames are mixed in, so the light comes out smooth. FSR 3 upscaling is optional.",
-      "Bounced light, contact shadows and reflections. They also see things outside the picture, like the wall behind you. "
-      "Cars, glass, the ball and metal reflect, tires and concrete don't. Puddles show cars and the ball, soft and blurry like real water.",
-      "Light beams under the lamps, and the fine shade between blades of grass.",
+      "the card's ray tracing hardware finds exactly what each ray hits. High shoots 2 light rays for every 4 pixels, Max shoots 6. "
+      "The last frames are mixed in, so the light comes out smooth. FSR 3 upscaling is optional.",
+      "Bounced light, also from things outside the picture, like the wall behind you. Soft contact shadows under cars, under the ball and in corners. "
+      "Cars and the ball in puddles, soft and blurry like real water.",
+      "All other reflections: on cars, the ball, glass and metal, and bright signs on wet and smooth floors. Light beams under the lamps.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
-      "It's not full path tracing, and sun shadows stay the game's own. Things outside the picture use the colors they had when you last saw them.",
+      "It's not full path tracing, and sun shadows stay the game's own. Most reflections only show what's on your screen. "
+      "Light from outside the picture uses the colors things had when you last saw them.",
       "A graphics card with DirectX Raytracing 1.1, like GeForce RTX, Radeon RX 6000 or newer, or Intel Arc.",
       "Very high, and extreme on Max. It can cut your FPS in half or worse, most of all at 1440p and 4K. Turn on FSR 3 upscaling to win a lot of it back.", kOfflinePlay}},
 };
@@ -298,7 +300,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
                                        "To play online, pick another engine here first.";
             SectionHeading(TakeTop(area, SectionHeadingHeight(heading, about, width) + m.md), heading, about);
             const Row offlineRows[] = {
-                rays ? Row{"Ray tracing quality", "High shoots 3 rays for every 4 pixels, Max shoots 3 for every pixel. Max looks the cleanest and is the slowest."}
+                rays ? Row{"Ray tracing quality", "High shoots 2 light rays for every 4 pixels, Max shoots 6. Max looks the cleanest and is the slowest."}
                      : Row{"Lighting quality", "How many rays every spot gets: 2, 4 or 8. More look smoother and cost more FPS."},
                 {"Upscaling", "More FPS on every graphics card. The game draws a smaller picture, and the full size is rebuilt from the last few frames. Ultra Quality draws 77% "
                               "of the width and height, Quality 67%, Balanced 58% and Performance 50%. Native draws all of it: smoother edges, but no extra FPS."},

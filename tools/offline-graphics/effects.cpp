@@ -331,7 +331,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     }
     if (lit) Run(context, Match, 1, 1, {cam, nullptr, beforeView_.Get(), lightView_.Get(), match_[last].view.Get()}, {match_[now].write.Get()});
     Run(context, Shrink, hw, hh, {cam, distance_.view.Get(), beforeView_.Get(), lit ? lightView_.Get() : nullptr, lit ? match_[now].view.Get() : nullptr}, {halfDistance_[now].write.Get(), halfColor_.write.Get()});
-    Run(context, Normals, hw, hh, {cam, distance_.view.Get()}, {normal_.write.Get()});
+    Run(context, Normals, hw, hh, {cam, distance_.view.Get(), moves_.view.Get()}, {normal_.write.Get()});
     if (surfaces) Run(context, Surface, w, h, {cam, distance_.view.Get(), surfaces->facing, surfaces->gray, surfaces->black, surfaces->gloss, surfaces->plain, lit ? lightView_.Get() : nullptr, moves_.view.Get(), n, halfColor_.view.Get()},
                       {shine_.write.Get(), fake_.write.Get()});
     else Run(context, Surface, w, h, {cam, distance_.view.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, moves_.view.Get(), n, halfColor_.view.Get()}, {shine_.write.Get(), fake_.write.Get()});
@@ -341,7 +341,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     if (traced) {
         ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* none[2]{};
         context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 16, noViews);
-        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get(), polish_.texture.Get()}, hw, hh, scale, w, h, options.quality > 3 ? 6 : 2, 1, source.mirrored, reset_);
+        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get(), polish_.texture.Get()}, hw, hh, scale, w, h, options.quality > 3 ? 6 : 2, source.mirrored, reset_);
     }
     if (traced) {
         c.rays = 4; set();
@@ -352,21 +352,24 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     } else {
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
     }
-    Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
+    c.traced = traced; set();
+    Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), traced ? tracer->Mirror() : nullptr, traced ? tracer->Reach() : nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
     c.level = 0; set();
     Run(context, Settle, hw, hh, {cam, z, n, rayLight, light_[last].view.Get(), halfDistance_[last].view.Get(), age_[last].view.Get(), moves_.view.Get()},
         {light_[now].write.Get(), age_[now].write.Get()});
     Run(context, SettleMirror, hw, hh, {cam, z, n, rayMirror, mirror_[last].view.Get(), halfDistance_[last].view.Get(), mirrorAge_[last].view.Get(), moves_.view.Get(), polish, reach},
         {mirror_[now].write.Get(), mirrorAge_[now].write.Get()});
     ID3D11ShaderResourceView* from = light_[now].view.Get();
-    for (UINT pass = 0; pass < (scale == 1 ? 5u : 4u); ++pass) {
+    for (UINT pass = 0; pass < 4; ++pass) {
         c.blurStep = 1u << pass; set();
         Run(context, Blur, hw, hh, {cam, z, n, from}, {clean_[pass & 1].write.Get()});
         from = clean_[pass & 1].view.Get();
     }
     auto* light = from;
     c.blurStep = 1; set();
-    Run(context, BlurMirror, hw, hh, {cam, z, n, mirror_[now].view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {cleanMirror_.write.Get()});
+    Run(context, BlurMirror, hw, hh, {cam, z, n, mirror_[now].view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {clean_[0].write.Get()});     // the light is in the other one
+    c.blurStep = 3; set();
+    Run(context, BlurMirror, hw, hh, {cam, z, n, clean_[0].view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {cleanMirror_.write.Get()});
 
     auto* color = halfColor_.view.Get();
     if (scale == 1) {

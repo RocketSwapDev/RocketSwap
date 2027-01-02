@@ -44,7 +44,7 @@ public:
     // Before each of the game's draws of its scene, with everything still set up for it.
     void Draw(const Call& call);
     // After the scene. Uses the camera the effects found. False: ray tracing stopped for good.
-    bool Trace(ID3D11ShaderResourceView* cameras, const Images& images, UINT width, UINT height, UINT every, UINT fullWidth, UINT fullHeight, UINT rays, UINT mirrorRays, bool mirrored, bool reset);
+    bool Trace(ID3D11ShaderResourceView* cameras, const Images& images, UINT width, UINT height, UINT every, UINT fullWidth, UINT fullHeight, UINT rays, bool mirrored, bool reset);
     // Draws where moving things were in the last picture. Call it before Trace or FinishPicture, they end the picture.
     void DrawMoves(ID3D11RenderTargetView* to, ID3D11ShaderResourceView* distance, const D3D11_VIEWPORT& view);
     void FinishPicture(ID3D11ShaderResourceView* cameras);   // the end of a picture without rays
@@ -118,7 +118,7 @@ private:
     ComPtr<ID3D12GraphicsCommandList4> commands_;
     ComPtr<ID3D12RootSignature> layout_; std::array<ComPtr<ID3D12PipelineState>, 6> steps_;
     ComPtr<ID3D12DescriptorHeap> views_;
-    ComPtr<ID3D12Resource> pool_, cells_, mean_, sky_, scratch_, scene_, settings_, instances_, votes_, noVotes_, votesBack_;
+    ComPtr<ID3D12Resource> pool_, cells_, mean_, scratch_, scene_, settings_, instances_, votes_, noVotes_, votesBack_;
     Block movingShape_; std::vector<Block> shapes_; std::multimap<UINT64, Spare> spare_;
     ComPtr<ID3D12QueryHeap> clock_; ComPtr<ID3D12Resource> times_; UINT64 ticks_ = 1; float milliseconds_ = 0;
     HANDLE event_ = nullptr;

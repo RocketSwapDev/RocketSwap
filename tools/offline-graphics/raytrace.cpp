@@ -16,7 +16,7 @@ const GUID kCode{0x6c1a2b0e, 0x3f57, 0x4d0b, {0x9a, 0x41, 0x52, 0x53, 0x55, 0x45
 const GUID kWriter{0x6c1a2b0e, 0x3f57, 0x4d0b, {0x9a, 0x41, 0x52, 0x53, 0x55, 0x45, 0x36, 0x02}};    // the same shader, writing corners down
 
 enum class Step { Store, Average, Memorize, Bounce, Mirror, Look };
-struct Settings { UINT size[2], frame, reset, rays, mirrorRays, moving, cells, from, to, count, every, full[2]; };
+struct Settings { UINT size[2], frame, reset, rays, moving, cells, unused, from, to, count, every, full[2]; };
 constexpr UINT64 kSlot = 256, kSlots = 1024;                                                         // room for settings in every frame
 constexpr UINT kMostInstances = 16384;
 
@@ -119,7 +119,7 @@ bool RayTracer::Start(ID3D11DeviceContext* context, bool rays, std::string& why)
         D3D12_COMPUTE_PIPELINE_STATE_DESC desc{}; desc.pRootSignature = layout_.Get(); desc.CS = {codes[i].data, codes[i].size};
         hr = tracer_->CreateComputePipelineState(&desc, IID_PPV_ARGS(&steps_[i]));
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 13, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 12, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (SUCCEEDED(hr)) hr = tracer_->CreateDescriptorHeap(&views, IID_PPV_ARGS(&views_));
     if (FAILED(hr)) { why = "the ray tracing shaders could not be created"; return Fail("No shaders", hr); }
 
@@ -136,10 +136,6 @@ bool RayTracer::Start(ID3D11DeviceContext* context, bool rays, std::string& why)
     if (!times_) { why = "not enough graphics memory"; return false; }
     const D3D12_QUERY_HEAP_DESC clock{D3D12_QUERY_HEAP_TYPE_TIMESTAMP, kFrames * 2};
     if (FAILED(tracer_->CreateQueryHeap(&clock, IID_PPV_ARGS(&clock_))) || FAILED(queue_->GetTimestampFrequency(&ticks_))) { why = "no clock"; return Fail("No clock"); }
-    const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
-    const D3D12_RESOURCE_DESC sky{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, 128, 128, 1, 1, DXGI_FORMAT_R16G16B16A16_FLOAT, {1, 0}, D3D12_TEXTURE_LAYOUT_UNKNOWN, write};
-    hr = tracer_->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &sky, D3D12_RESOURCE_STATE_UNORDERED_ACCESS, nullptr, IID_PPV_ARGS(&sky_));
-    if (FAILED(hr)) { why = "not enough graphics memory"; return Fail("No sky", hr); }
     if (!StartShapes(why)) return false;
     if (!Make(corners_, kRow, kFreshCorners / kRow, DXGI_FORMAT_R32G32B32A32_FLOAT) || !Make(camera_, 10, 1, DXGI_FORMAT_R32G32B32A32_FLOAT)) { why = error_; return false; }
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
@@ -197,7 +193,7 @@ void RayTracer::Stop() {
     for (auto* s : {&corners_, &camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &light_, &mirror_, &polish_, &reach_}) *s = {};
     for (auto& s : steps_) s.Reset();
     for (auto& a : allocators_) a.Reset();
-    pool_.Reset(); cells_.Reset(); mean_.Reset(); sky_.Reset(); scratch_.Reset(); scene_.Reset(); settings_.Reset(); instances_.Reset(); votes_.Reset(); noVotes_.Reset(); votesBack_.Reset(); clock_.Reset(); times_.Reset(); milliseconds_ = 0;
+    pool_.Reset(); cells_.Reset(); mean_.Reset(); scratch_.Reset(); scene_.Reset(); settings_.Reset(); instances_.Reset(); votes_.Reset(); noVotes_.Reset(); votesBack_.Reset(); clock_.Reset(); times_.Reset(); milliseconds_ = 0;
     views_.Reset(); layout_.Reset(); commands_.Reset(); queue_.Reset(); fence12_.Reset(); tracer_.Reset();
     before_.Reset(); beforeView_.Reset(); moveVertex_.Reset(); movePixel_.Reset(); bothSides_.Reset(); noDepth_.Reset();
     fresh_.Reset(); checksOnScreen_.Reset(); checksPlaced_.Reset(); range_.Reset(); freshView_.Reset(); checksView_.Reset(); checksWrite_.Reset();
@@ -234,7 +230,7 @@ bool RayTracer::Resize(UINT width, UINT height) {
         !Make(polish_, width, height, light) || !Make(reach_, width, height, DXGI_FORMAT_R16_FLOAT)) return false;
     auto at = views_->GetCPUDescriptorHandleForHeapStart(); const UINT step = tracer_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     for (const auto* s : {&camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &corners_, &polish_}) { tracer_->CreateShaderResourceView(s->other.Get(), nullptr, at); at.ptr += step; }
-    for (auto* r : {light_.other.Get(), mirror_.other.Get(), sky_.Get(), reach_.other.Get()}) { tracer_->CreateUnorderedAccessView(r, nullptr, nullptr, at); at.ptr += step; }
+    for (auto* r : {light_.other.Get(), mirror_.other.Get(), reach_.other.Get()}) { tracer_->CreateUnorderedAccessView(r, nullptr, nullptr, at); at.ptr += step; }
     return true;
 }
 
@@ -509,7 +505,7 @@ void RayTracer::Place(ID3D11ShaderResourceView* cameras) {
     ID3D11Buffer* back = settingsBefore.Get(); context_->CSSetConstantBuffers(0, 1, &back);
 }
 
-bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, UINT width, UINT height, UINT every, UINT fullWidth, UINT fullHeight, UINT rays, UINT mirrorRays, bool mirrored, bool reset) {
+bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, UINT width, UINT height, UINT every, UINT fullWidth, UINT fullHeight, UINT rays, bool mirrored, bool reset) {
     if (!Rays() || !Resize(width, height)) return false;
     if (wrong_ > 5) Forget();
     const size_t now = frame_ % kFrames;
@@ -541,7 +537,7 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
     if (FAILED(settings_->Map(0, &none, reinterpret_cast<void**>(&settings))) || FAILED(instances_->Map(0, &none, reinterpret_cast<void**>(&instances)))) return Fail("No settings");
     instances += now * kMostInstances;
     const bool clean = reset || resetMemory_; resetMemory_ = false;
-    Settings s{{width, height}, static_cast<UINT>(frame_), clean, rays, mirrorRays, 0, kCells, 0, 0, 0, every, {fullWidth, fullHeight}};
+    Settings s{{width, height}, static_cast<UINT>(frame_), clean, rays, 0, kCells, 0, 0, 0, 0, every, {fullWidth, fullHeight}};
     const auto run = [&](Step step, UINT x, UINT y) {
         std::memcpy(settings + slot * kSlot, &s, sizeof s);
         list->SetPipelineState(steps_[static_cast<size_t>(step)].Get());
@@ -619,6 +615,7 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
     if (!clean) run(Step::Memorize, (width / 3 + 7) / 8, (height / 3 + 7) / 8);
     list->ResourceBarrier(1, &barrier);
     run(Step::Bounce, (width + 7) / 8, (height + 7) / 8);
+    run(Step::Mirror, (width + 7) / 8, (height + 7) / 8);
     list->ResourceBarrier(1, &barrier);
     barrier = Change(pool_.Get(), read, common); list->ResourceBarrier(1, &barrier);
     list->EndQuery(clock_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(now) * 2 + 1);

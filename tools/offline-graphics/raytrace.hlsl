@@ -1,13 +1,14 @@
-// UE3 Ray Marched with ray tracing: real rays through the arena's shapes, for bounced light, shading and reflections.
+// UE3 Ray Marched with ray tracing: real rays through the arena's shapes, for bounced light and shadows,
+// and for cars and the ball in wet ground.
 // The shapes come from the game's own draws (see raytrace.cpp). Rays also reach what the picture doesn't show.
 
-#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u5), DescriptorTable(SRV(t2, numDescriptors = 9), UAV(u2, numDescriptors = 3), UAV(u6))," \
+#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u5), DescriptorTable(SRV(t2, numDescriptors = 9), UAV(u2, numDescriptors = 3))," \
     "StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_LINEAR, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," \
     "StaticSampler(s1, filter = FILTER_MIN_MAG_MIP_POINT, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)"
 
 cbuffer Settings : register(b0) {
     uint2 Size; uint Frame; uint Reset;
-    uint Rays; uint MirrorRays; uint Moving; uint CellCount;    // Moving: triangles before this one belong to things that move
+    uint Rays; uint Moving; uint CellCount; uint Unused;    // Moving: triangles before this one belong to things that move
     uint From; uint To; uint Count; uint Every;                 // From, To and Count are only for Store
     uint2 Full;                                                 // every second pixel of the picture is used when Every is 2
 };
@@ -17,7 +18,7 @@ struct Cell { uint key; uint rg; uint b; uint seen; };          // light remembe
 RaytracingAccelerationStructure Scene : register(t0);
 ByteAddressBuffer Corners : register(t1);                       // 3 corners of 16 bytes for every triangle
 RWStructuredBuffer<Cell> Cells : register(u0);
-RWStructuredBuffer<float4> Mean : register(u1);                 // average light of the sky and of surfaces
+RWStructuredBuffer<float4> Mean : register(u1);                 // average light of surfaces
 Texture2D<float4> CameraRows : register(t2);
 Texture2D<float> Z : register(t3);
 Texture2D<float4> N : register(t4);
@@ -29,14 +30,12 @@ Texture2D<float4> Fresh : register(t9);                         // this picture'
 Texture2D<float4> Polish : register(t10);                       // which way a surface really faces, and how blurry its reflection is. Below zero: it has none. From 1 on: water
 RWTexture2D<float4> LightOut : register(u2);
 RWTexture2D<float4> MirrorOut : register(u3);
-RWTexture2D<float> ReachOut : register(u6);                     // how far away the reflected thing is
+RWTexture2D<float> ReachOut : register(u4);                     // how far away the reflected thing is
 RWByteAddressBuffer Votes : register(u5);                       // for every shape: how often the picture showed it, and how often it wasn't there
-RWTexture2D<float4> Sky : register(u4);                         // the sky in every direction, as far as it was seen
 SamplerState Linear : register(s0);
 SamplerState Point : register(s1);
 
 static const float Far = 60000.0, SkyAt = 24000.0, Pi = 3.14159265;
-static const uint SkySize = 128;
 
 struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; float2 shift; float2 unused; };
 Camera GetCamera(uint at) {
@@ -105,23 +104,6 @@ bool Recall(float3 p, float3 n, uint level, out float3 c) {
     return false;
 }
 
-// Every direction as a place in a square, and back.
-float2 Fold(float3 d) {
-    d /= abs(d.x) + abs(d.y) + abs(d.z);
-    if (d.z < 0.0) d.xy = (1.0 - abs(d.yx)) * float2(d.x >= 0.0 ? 1 : -1, d.y >= 0.0 ? 1 : -1);
-    return d.xy * 0.5 + 0.5;
-}
-float3 SkyLight(float3 dir) {
-    const float2 at = Fold(dir) * SkySize - 0.5; const int2 base = int2(floor(at)); const float2 f = at - base;
-    float4 sum = 0;
-    for (uint i = 0; i < 4; ++i) {
-        const int2 o = int2(i & 1, i >> 1);
-        const float4 s = Sky[clamp(base + o, 0, int(SkySize) - 1)];
-        sum += float4(s.rgb, 1.0) * (s.a > 0.0 ? (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) : 0.0);
-    }
-    return lerp(Mean[0].rgb, sum.rgb / max(sum.a, 1e-3), saturate(sum.a * 4.0));
-}
-
 // ---------------------------------------------------------------- rays
 struct Hit { float t; bool sky; uint triangle_; float3 normal; };
 
@@ -158,7 +140,7 @@ float4 LightFrom(Camera c, float3 world, float3 n, inout Dice dice) {
     float3 shake = float3(Roll(dice), Roll(dice), Roll(dice)) - 0.5;         // blends neighbors without steps
     shake -= n * dot(shake, n);
     for (uint level = 0; level < 4; ++level) if (Recall(world + shake * CellSize(level), n, level, got)) return float4(got, 1);
-    return float4(Mean[1].rgb, 0);
+    return float4(Mean[0].rgb, 0);
 }
 
 // ---------------------------------------------------------------- are the shapes really there?
@@ -203,17 +185,13 @@ void Store(uint id : SV_DispatchThreadID) {
 [RootSignature(Layout)]
 [numthreads(1, 1, 1)]
 void Average() {
-    float4 sky = 0, things = 0;
+    float4 things = 0;
     for (uint y = 0; y < 18; ++y)
         for (uint x = 0; x < 32; ++x) {
             const uint2 p = uint2((x + 0.5) / 32.0 * Size.x, (y + 0.5) / 18.0 * Size.y);
-            const float4 c = float4(min(Color[p], 4.0), 1.0);
-            if (Z[p] >= SkyAt) sky += c; else things += c;
+            if (Z[p] < SkyAt) things += float4(min(Color[p], 4.0), 1.0);
         }
-    const float keep = Reset ? 0.0 : 0.97;
-    if (sky.a > 4.0) Mean[0] = lerp(sky / sky.a, Mean[0], Mean[0].a > 0.0 ? keep : 0.0);
-    else if (Reset || Mean[0].a == 0.0) Mean[0] = float4((sky.rgb + things.rgb) / 576.0, 0.0);
-    if (things.a > 4.0) Mean[1] = lerp(things / things.a, Mean[1], Mean[1].a > 0.0 ? keep : 0.0);
+    if (things.a > 4.0) Mean[0] = lerp(things / things.a, Mean[0], Mean[0].a > 0.0 && !Reset ? 0.97 : 0.0);
 }
 
 // Every surface in the last picture remembers its light, for when it leaves the picture.
@@ -226,12 +204,7 @@ void Memorize(uint2 id : SV_DispatchThreadID) {
     const Camera c = GetCamera(5);
     const float z = OldZ[p];
     const float3 got = OldColor[p], there = Place(c, Spot(p), z);
-    if (z >= SkyAt) {
-        const uint2 at = min(uint2(Fold(normalize(there)) * SkySize), SkySize - 1);
-        const float4 was = Sky[at];
-        Sky[at] = float4(was.a > 0.0 ? lerp(was.rgb, min(got, 40.0), 0.15) : min(got, 40.0), 1.0);
-        return;
-    }
+    if (z >= SkyAt) return;
     const float3 world = there + c.position, n = OldN[p].xyz;
     if (max(abs(world.x), abs(world.y)) < 7500.0) Learn(world, n, got, 0);
     Learn(world, n, got, 1);
@@ -274,7 +247,8 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
     LightOut[id] = float4(light, open) / Rays;
 }
 
-// ---------------------------------------------------------------- reflections
+// ---------------------------------------------------------------- cars and the ball in wet ground
+// The picture doesn't show them from below, so these rays find what it misses. Everything else that is reflected comes from the picture.
 [RootSignature(Layout)]
 [numthreads(8, 8, 1)]
 void Mirror(uint2 id : SV_DispatchThreadID) {
@@ -282,36 +256,18 @@ void Mirror(uint2 id : SV_DispatchThreadID) {
     const float z = Z[id];
     const float4 n = Polish[id];
     MirrorOut[id] = 0; ReachOut[id] = 0;
-    if (z >= SkyAt || n.w < 0.0) return;                            // nothing to see in most surfaces, so no ray either
-    const float3 here = Place(c, Spot(id), z), look = normalize(here), flat = N[id].xyz;
+    if (z >= SkyAt || n.w < 1.0) return;
+    const float3 here = Place(c, Spot(id), z), look = normalize(here);
     Dice dice = Shake(id, Frame + 7919);
-    const float3 from = here + c.position + flat * (0.0015 * z + 0.4) - look * (0.0005 * z);
-    const bool water = n.w >= 1.0;
-    float4 sum = 0; float reach = 0;
-    for (uint i = 0; i < MirrorRays; ++i) {
-        const float2 e = Spread(id + 4099, Frame * MirrorRays + i);
-        const float r = (n.w - (water ? 1.0 : 0.0)) * sqrt(e.x), a = e.y * 2.0 * Pi;
-        float3 dir = reflect(look, n.xyz);
-        if (water) dir = reflect(look, normalize(n.xyz + float3(cos(a), sin(a), 0) * r));  // wet ground stretches what it shows
-        else {
-            const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
-            dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
-        }
-        const float under = dot(dir, flat);
-        if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
-        const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, Solid | Thin | Moves);
-        // what was never seen stays out: there the game's own reflection is the better guess
-        // and in water the lights far around are already there, only what moves or stands close by is missing
-        const float close = !water || h.triangle_ < Moving ? 1.0 : 1.0 - smoothstep(150.0, 700.0, h.t);
-        if (water && (h.sky || close <= 0.0)) { reach += min(h.t, SkyAt); continue; }
-        float4 got;
-        if (water) {
-            // the side of a car or the ball that the camera doesn't see is dark, it faces the ground
-            const float3 s = Project(c, from + dir * h.t - c.position);
-            const bool shown = s.z > 5.0 && all(s.xy > 0.002) && all(s.xy < 0.998) && abs(Z.SampleLevel(Point, s.xy, 0) - s.z) < 0.02 * s.z + 4.0;
-            got = float4(shown ? Color.SampleLevel(Linear, s.xy, 0) : h.triangle_ < Moving ? Mean[1].rgb * 0.2 : LightFrom(c, from + dir * h.t, h.normal, dice).rgb, close);
-        } else got = h.sky ? float4(SkyLight(dir), 1) : LightFrom(c, from + dir * h.t, h.normal, dice);
-        sum += float4(got.rgb * (got.w * min(1.0, 20.0 / max(Luma(got.rgb), 1e-3))), got.w); reach += min(h.t, SkyAt);
-    }
-    MirrorOut[id] = sum / MirrorRays; ReachOut[id] = reach / MirrorRays;
+    const float3 from = here + c.position + N[id].xyz * (0.0015 * z + 0.4) - look * (0.0005 * z);
+    const float2 e = Spread(id + 4099, Frame);
+    const float r = (n.w - 1.0) * sqrt(e.x), a = e.y * 2.0 * Pi;
+    float3 dir = reflect(look, normalize(n.xyz + float3(cos(a), sin(a), 0) * r));       // wet ground stretches what it shows
+    if (dir.z < 0.01) dir = normalize(float3(dir.xy, 0.02));
+    const Hit h = Shoot(from, dir, 0.0, 12000.0, dice, Moves);
+    if (h.sky) return;
+    // the side of a car or the ball that the camera doesn't see is dark, it faces the ground
+    const float3 s = Project(c, from + dir * h.t - c.position);
+    const bool shown = s.z > 5.0 && all(s.xy > 0.002) && all(s.xy < 0.998) && abs(Z.SampleLevel(Point, s.xy, 0) - s.z) < 0.02 * s.z + 4.0;
+    MirrorOut[id] = float4(min(shown ? Color.SampleLevel(Linear, s.xy, 0) : Mean[0].rgb * 0.2, 12.0), 1); ReachOut[id] = h.t;
 }
