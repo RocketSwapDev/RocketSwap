@@ -26,7 +26,7 @@ Texture2D<float> OldZ : register(t6);
 Texture2D<float4> OldN : register(t7);
 Texture2D<float3> OldColor : register(t8);                      // the last picture with its bounced light
 Texture2D<float4> Fresh : register(t9);                         // this picture's shapes, only for Store
-Texture2D<float4> Polish : register(t10);                       // which way a surface really faces, and how blurry its reflection is. Below zero: it has none
+Texture2D<float4> Polish : register(t10);                       // which way a surface really faces, and how blurry its reflection is. Below zero: it has none. From 1 on: water
 RWTexture2D<float4> LightOut : register(u2);
 RWTexture2D<float4> MirrorOut : register(u3);
 RWTexture2D<float> ReachOut : register(u6);                     // how far away the reflected thing is
@@ -280,18 +280,31 @@ void Mirror(uint2 id : SV_DispatchThreadID) {
     const float3 here = Place(c, Spot(id), z), look = normalize(here), flat = N[id].xyz;
     Dice dice = Shake(id, Frame + 7919);
     const float3 from = here + c.position + flat * (0.0015 * z + 0.4) - look * (0.0005 * z);
+    const bool water = n.w >= 1.0;
     float4 sum = 0; float reach = 0;
     for (uint i = 0; i < MirrorRays; ++i) {
         const float2 e = Spread(id + 4099, Frame * MirrorRays + i);
-        const float r = n.w * sqrt(e.x), a = e.y * 2.0 * Pi;
+        const float r = (n.w - (water ? 1.0 : 0.0)) * sqrt(e.x), a = e.y * 2.0 * Pi;
         float3 dir = reflect(look, n.xyz);
-        const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
-        dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
+        if (water) dir = reflect(look, normalize(n.xyz + float3(cos(a), sin(a), 0) * r));  // wet ground stretches what it shows
+        else {
+            const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+            dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
+        }
         const float under = dot(dir, flat);
         if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
         const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, true);
         // what was never seen stays out: there the game's own reflection is the better guess
-        const float4 got = h.sky ? float4(SkyLight(dir), 1) : LightFrom(c, from + dir * h.t, h.normal, dice);
+        // and in water the lights far around are already there, only what moves or stands close by is missing
+        const float close = !water || h.triangle_ < Moving ? 1.0 : 1.0 - smoothstep(150.0, 700.0, h.t);
+        if (water && (h.sky || close <= 0.0)) { reach += min(h.t, SkyAt); continue; }
+        float4 got;
+        if (water) {
+            // the side of a car or the ball that the camera doesn't see is dark, it faces the ground
+            const float3 s = Project(c, from + dir * h.t - c.position);
+            const bool shown = s.z > 5.0 && all(s.xy > 0.002) && all(s.xy < 0.998) && abs(Z.SampleLevel(Point, s.xy, 0) - s.z) < 0.02 * s.z + 4.0;
+            got = float4(shown ? Color.SampleLevel(Linear, s.xy, 0) : h.triangle_ < Moving ? Mean[1].rgb * 0.2 : LightFrom(c, from + dir * h.t, h.normal, dice).rgb, close);
+        } else got = h.sky ? float4(SkyLight(dir), 1) : LightFrom(c, from + dir * h.t, h.normal, dice);
         sum += float4(got.rgb * (got.w * min(1.0, 20.0 / max(Luma(got.rgb), 1e-3))), got.w); reach += min(h.t, SkyAt);
     }
     MirrorOut[id] = sum / MirrorRays; ReachOut[id] = reach / MirrorRays;

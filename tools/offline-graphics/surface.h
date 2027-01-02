@@ -2,8 +2,10 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "raytrace.h"
 
@@ -27,12 +29,16 @@ public:
 
     void Begin() { used_ = false; pixel_ = nullptr; blend_ = nullptr; depthState_ = nullptr; copies_ = 0; }     // a new picture
     void Targets() { tied_ = false; again_ = false; scene_.Reset(); depth_.Reset(); }                           // the game draws into something else now
+    void Leave(ID3D11DeviceContext* context);                           // the same, while the picture is still being drawn
     void Before(ID3D11DeviceContext* context);                          // before every draw of the scene
     bool Again() const { return again_; }
     void After(ID3D11DeviceContext* context, const RayTracer::Call& call);
     void Untie(ID3D11DeviceContext* context);
     bool Finish(ID3D11DeviceContext* context, UINT width, UINT height, Images& images);      // false: nothing is known about this picture
     const std::string& Error() const { return error_; }
+    std::array<std::pair<const wchar_t*, ID3D11Texture2D*>, 5> All() const {       // for captures
+        return {{{L"facing.raw", facing_.texture.Get()}, {L"gray.raw", gray_.texture.Get()}, {L"black.raw", black_.texture.Get()}, {L"gloss.raw", gloss_.texture.Get()}, {L"plain.raw", plain_.texture.Get()}}};
+    }
     UINT Measured() const { return counting_; }
 
 private:
@@ -44,7 +50,7 @@ private:
     std::string error_;
     bool tied_ = false, again_ = false, used_ = false, changed_ = false, broken_ = false;
     enum class Mix : uint8_t { Nothing, Solid, Blended } mix_ = Mix::Solid;     // how the game mixes the draw with what is there
-    Kind kind_; UINT copies_ = 0, counting_ = 0, order_ = 0; bool deep_ = false;
+    Kind kind_; UINT copies_ = 0, counting_ = 0, order_ = 0; bool deep_ = false, writes_ = false, bare_ = false, cover_ = false;
     ID3D11PixelShader* pixel_ = nullptr; ID3D11BlendState* blend_ = nullptr; ID3D11DepthStencilState* depthState_ = nullptr;      // only compared, within one picture
     ComPtr<ID3D11RenderTargetView> scene_; ComPtr<ID3D11DepthStencilView> depth_;
     ID3D11Device* device_ = nullptr; D3D11_TEXTURE2D_DESC size_{};

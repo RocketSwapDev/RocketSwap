@@ -332,10 +332,10 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     if (lit) Run(context, Match, 1, 1, {cam, nullptr, beforeView_.Get(), lightView_.Get(), match_[last].view.Get()}, {match_[now].write.Get()});
     Run(context, Shrink, hw, hh, {cam, distance_.view.Get(), beforeView_.Get(), lit ? lightView_.Get() : nullptr, lit ? match_[now].view.Get() : nullptr}, {halfDistance_[now].write.Get(), halfColor_.write.Get()});
     Run(context, Normals, hw, hh, {cam, distance_.view.Get()}, {normal_.write.Get()});
-    if (surfaces) Run(context, Surface, w, h, {cam, distance_.view.Get(), surfaces->facing, surfaces->gray, surfaces->black, surfaces->gloss, surfaces->plain, lit ? lightView_.Get() : nullptr, moves_.view.Get()},
+    if (surfaces) Run(context, Surface, w, h, {cam, distance_.view.Get(), surfaces->facing, surfaces->gray, surfaces->black, surfaces->gloss, surfaces->plain, lit ? lightView_.Get() : nullptr, moves_.view.Get(), n, halfColor_.view.Get()},
                       {shine_.write.Get(), fake_.write.Get()});
-    else Run(context, Surface, w, h, {cam, distance_.view.Get()}, {shine_.write.Get(), fake_.write.Get()});
-    Run(context, Polish, hw, hh, {cam, z, surfaces ? surfaces->facing : nullptr, n, shine_.view.Get()}, {polish_.write.Get()});
+    else Run(context, Surface, w, h, {cam, distance_.view.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, moves_.view.Get(), n, halfColor_.view.Get()}, {shine_.write.Get(), fake_.write.Get()});
+    Run(context, Polish, hw, hh, {cam, z, surfaces ? surfaces->facing : nullptr, n, shine_.view.Get(), fake_.view.Get()}, {polish_.write.Get()});
     auto* polish = polish_.view.Get(); auto* reach = reach_.view.Get();
     auto* rayLight = rays_.view.Get(); auto* rayMirror = mirrorRays_.view.Get();
     if (traced) {
@@ -352,7 +352,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     } else {
         rayLight = rays_.view.Get(); rayMirror = mirrorRays_.view.Get(); reach = reach_.view.Get();
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
-        Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
+        Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
     }
     c.level = 0; set();
     Run(context, Settle, hw, hh, {cam, z, n, rayLight, light_[last].view.Get(), halfDistance_[last].view.Get(), age_[last].view.Get(), moves_.view.Get()},

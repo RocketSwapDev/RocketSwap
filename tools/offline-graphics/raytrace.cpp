@@ -306,10 +306,12 @@ void RayTracer::Draw(const Call& call) {
         mesh.sides = d.CullMode == D3D11_CULL_NONE ? 0 : (d.CullMode == D3D11_CULL_BACK) != (d.FrontCounterClockwise != FALSE) ? 1 : 2;     // which side can be seen: both, clockwise, the other
         mesh.tooBig = mesh.corners > 900000;
     }
-    if (mesh.last != frame_) mesh.copies = 0;
+    if (mesh.last != frame_) { mesh.copies = 0; mesh.pictures = frame_ <= mesh.last + 3 ? mesh.pictures + 1 : 1; }
     mesh.last = frame_;
     if (mesh.tooBig) { ++skipped_; return; }
 
+    // Smoke, sparks and the like are drawn from a new place in memory every time. Real things are there for longer than that.
+    if (mesh.pictures < 4 && mesh.kept.empty()) return;
     // Known things are only looked at now and then; new and moving ones always.
     const bool look = list_ && ((mesh.wanted && !mesh.moving) || (mesh.id + frame_) % 4 == 0) && list_->checks.size() < kChecks;
     const bool take = mesh.moving || (look && mesh.wanted && !mesh.waiting);
@@ -420,9 +422,15 @@ void RayTracer::Drop(Mesh& mesh, size_t at) {
 // Sorts the shapes by what the picture said about them a few frames ago. Only shapes the picture showed give light and shadow.
 void RayTracer::Judge(const UINT* votes) {
     float trusted = 0, denied = 0;
-    for (auto& [key, mesh] : meshes_) {
+    for (auto it = meshes_.begin(); it != meshes_.end();) {
+        Mesh& mesh = it->second;
+        // Nothing of it is left and nobody draws it any more.
+        if (mesh.kept.empty() && frame_ > mesh.last + (mesh.pictures < 4 ? 30 : 300)) { it = meshes_.erase(it); continue; }
+        ++it;
         for (size_t i = 0; i < mesh.kept.size();) {
             Kept& k = mesh.kept[i++];
+            // The picture never showed it, or it was there only once, and now it isn't drawn any more.
+            if ((k.group == Group::Unknown || k.steady < 2) && !mesh.moving && frame_ > std::max(mesh.last, k.since) + 240) { Drop(mesh, --i); continue; }
             // Drawn in one place once and never again: smoke, sparks and other things that come and go.
             if (k.group == Group::Unknown && !k.seen && frame_ > k.since + (k.steady ? 1200 : 240)) { Drop(mesh, --i); continue; }
             const float good = static_cast<float>(votes[k.number * 2]), bad = static_cast<float>(votes[k.number * 2 + 1]);

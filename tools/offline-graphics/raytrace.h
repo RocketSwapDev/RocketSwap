@@ -64,7 +64,7 @@ private:
     enum class Group : UINT { Unknown = 4, Solid = 1, Thin = 2 };
     struct Kept { float corner[9]; UINT at; D3D12_GPU_VIRTUAL_ADDRESS shape; UINT64 room; bool seen; UINT steady, number; uint64_t since; float good, bad; Group group; };
     struct Mesh {
-        UINT corners = 0, id = 0, waiting = 0, moves = 0, sides = 0, copies = 0; bool moving = false, wanted = true, tooBig = false;
+        UINT corners = 0, id = 0, waiting = 0, moves = 0, sides = 0, copies = 0, pictures = 0; bool moving = false, wanted = true, tooBig = false;
         uint64_t last = 0; std::vector<Kept> kept;
     };
     struct Check { uint64_t mesh; UINT at; };                            // at: where its corners wait in the pool, or kNone

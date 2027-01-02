@@ -222,6 +222,7 @@ void Capture(ID3D11Texture2D* screen) {
     Save(folder / L"before.raw", g.effects.PictureBefore()); Save(folder / L"after.raw", screen); Save(folder / L"distance.raw", g.effects.DistanceImage());
     Save(folder / L"shine.raw", g.effects.ShineImage()); Save(folder / L"fake.raw", g.effects.FakeImage()); Save(folder / L"mirror.raw", g.effects.MirrorImage());
     Save(folder / L"light.raw", g.effects.LightImage());
+    for (const auto& [file, image] : g.surfaces.All()) Save(folder / file, image);
     std::ofstream(folder / L"frame.txt") << g.trace;
     std::ofstream info(folder / L"info.txt");
     info << "camera=" << g.camera.known << " slot=" << g.cameraSlot << " at=" << g.camera.at << " flipped=" << g.camera.flipped << " position=" << g.camera.position
@@ -415,7 +416,7 @@ void DrawEffects(bool beforeHud) {
 }
 
 void Targets(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) {
-    g.onScreen = g.inLight = false; g.depth = SIZE_MAX; g.surfaces.Targets();
+    g.onScreen = g.inLight = false; g.depth = SIZE_MAX; g.surfaces.Leave(g.context);
     ComPtr<ID3D11Resource> target;
     if (count && count <= 8 && views && views[0]) { views[0]->GetResource(&target); g.onScreen = target.Get() == g.screen; }
     if (depth) {
@@ -668,7 +669,7 @@ void BeforePresent(IDXGISwapChain* chain) {
     } else if (Ready()) DrawEffects(false);          // nothing was drawn after the scene, like with a hidden HUD
     Trace("present"); 
     if (g.tracing && (!g.capture || g.captured)) { g.tracing = g.capture = g.captured = false; }
-    else if (g.capture && !g.tracing) { g.tracing = true; g.trace.clear(); g.traceDraws = 0; }
+    else if (g.capture) { g.tracing = true; g.trace.clear(); g.traceDraws = 0; }         // only the picture that is saved counts, it can take a while with the effects off
     if (g.rays || (g.options.upscale && g.reduced.width) || g.tracer.Ready()) {
         if (!g.rayTried && g.camera.known) {
             g.rayTried = true; std::string why;

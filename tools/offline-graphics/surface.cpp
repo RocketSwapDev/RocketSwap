@@ -127,8 +127,14 @@ void Surfaces::Copy(ID3D11DeviceContext* context) {
     changed_ = false; ++copies_;
 }
 
+// The game draws into something else now, or into the same image again.
+void Surfaces::Leave(ID3D11DeviceContext* context) {
+    if (!broken_) Copy(context);
+    Targets();
+}
+
 void Surfaces::Before(ID3D11DeviceContext* context) {
-    again_ = false;
+    again_ = cover_ = false;
     if (broken_) return;
     ComPtr<ID3D11PixelShader> pixel; context->PSGetShader(&pixel, nullptr, nullptr);
     if (pixel.Get() != pixel_ || !pixel) {
@@ -136,16 +142,17 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
         if (!pixel || FAILED(pixel->GetPrivateData(kKind, &size, &kind_)) || size != sizeof kind_) kind_ = {};
     }
     ComPtr<ID3D11BlendState> blend; float factor[4]; UINT mask = 0; context->OMGetBlendState(&blend, factor, &mask);
-    if (!blend) mix_ = Mix::Solid;
+    if (!blend) { mix_ = Mix::Solid; bare_ = false; }
     else if (blend.Get() != blend_) {
         D3D11_BLEND_DESC d{}; blend->GetDesc(&d); const auto& first = d.RenderTarget[0];
         mix_ = first.BlendEnable ? Mix::Blended : first.RenderTargetWriteMask & 7 ? Mix::Solid : Mix::Nothing;
+        bare_ = d.IndependentBlendEnable && !(d.RenderTarget[2].RenderTargetWriteMask & 7);      // what it writes besides the color gets lost
     }
     blend_ = blend.Get();
     ComPtr<ID3D11DepthStencilState> depth; UINT reference = 0; context->OMGetDepthStencilState(&depth, &reference);
-    if (!depth) { deep_ = true; order_ = 0; }
+    if (!depth) { deep_ = writes_ = true; order_ = 0; }
     else if (depth.Get() != depthState_) {
-        D3D11_DEPTH_STENCIL_DESC d{}; depth->GetDesc(&d); deep_ = d.DepthEnable != FALSE;
+        D3D11_DEPTH_STENCIL_DESC d{}; depth->GetDesc(&d); deep_ = d.DepthEnable != FALSE; writes_ = d.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
         order_ = d.DepthFunc == D3D11_COMPARISON_LESS || d.DepthFunc == D3D11_COMPARISON_LESS_EQUAL ? 0 : d.DepthFunc == D3D11_COMPARISON_GREATER || d.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL ? 1 : 2;
     }
     depthState_ = depth.Get();
@@ -153,9 +160,11 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
     if (mix_ != Mix::Solid || !deep_ || kind_.images < 3) {
         if (mix_ == Mix::Blended && changed_ && copies_ < kMostCopies) Copy(context);
         Untie(context);
+        // It says nothing about itself, but it hides what was there before. Otherwise a wheel would show the floor behind it.
+        again_ = cover_ = used_ && deep_ && mix_ != Mix::Nothing && (mix_ == Mix::Solid || writes_);
         return;
     }
-    if (Tie(context)) again_ = kind_.count || !kind_.clear || kind_.images < 4;
+    if (Tie(context)) again_ = kind_.count || !kind_.clear || kind_.images < 4 || bare_;
 }
 
 void Surfaces::After(ID3D11DeviceContext* context, const RayTracer::Call& call) {
@@ -163,6 +172,22 @@ void Surfaces::After(ID3D11DeviceContext* context, const RayTracer::Call& call) 
     ComPtr<ID3D11BlendState> blend; float factor[4]; UINT mask = 0, reference = 0; ComPtr<ID3D11DepthStencilState> depth;
     context->OMGetBlendState(&blend, factor, &mask); context->OMGetDepthStencilState(&depth, &reference);
     context->OMSetBlendState(nullptr, nullptr, ~0u);
+    if (cover_) {
+        cover_ = false;
+        ID3D11RenderTargetView* before[8]{}; ComPtr<ID3D11DepthStencilView> target; context->OMGetRenderTargets(8, before, &target);
+        ComPtr<ID3D11Resource> resource; ComPtr<ID3D11Texture2D> image; D3D11_TEXTURE2D_DESC size{};
+        if (target) { target->GetResource(&resource); if (SUCCEEDED(resource.As(&image))) image->GetDesc(&size); }
+        if (size.Width == size_.Width && size.Height == size_.Height && size.SampleDesc.Count == 1) {
+            ID3D11RenderTargetView* both[2] = {gray_.write.Get(), gloss_.write.Get()};
+            ComPtr<ID3D11PixelShader> pixel; context->PSGetShader(&pixel, nullptr, nullptr);
+            context->OMSetDepthStencilState(same_[2].Get(), 0); context->OMSetRenderTargets(2, both, target.Get()); context->PSSetShader(nothing_.Get(), nullptr, 0);
+            call.Repeat(context);
+            context->PSSetShader(pixel.Get(), nullptr, 0); context->OMSetRenderTargets(8, before, target.Get());
+        }
+        for (auto* view : before) if (view) view->Release();
+        context->OMSetBlendState(blend.Get(), factor, mask); context->OMSetDepthStencilState(depth.Get(), reference);
+        return;
+    }
     if (kind_.count) {
         context->OMSetDepthStencilState(same_[order_].Get(), 0);
         ID3D11ShaderResourceView* was[2]{};
@@ -178,7 +203,7 @@ void Surfaces::After(ID3D11DeviceContext* context, const RayTracer::Call& call) 
     } else {
         // It covers what was there before, but says nothing about its own reflection or gloss.
         context->OMSetDepthStencilState(same_[2].Get(), 0);
-        ID3D11RenderTargetView* both[2] = {kind_.clear ? nullptr : gray_.write.Get(), kind_.images < 4 ? gloss_.write.Get() : nullptr};
+        ID3D11RenderTargetView* both[2] = {kind_.clear && !bare_ ? nullptr : gray_.write.Get(), kind_.images < 4 || bare_ ? gloss_.write.Get() : nullptr};
         ComPtr<ID3D11PixelShader> pixel; context->PSGetShader(&pixel, nullptr, nullptr);
         context->OMSetRenderTargets(2, both, depth_.Get()); context->PSSetShader(nothing_.Get(), nullptr, 0);
         call.Repeat(context);

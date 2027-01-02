@@ -200,42 +200,60 @@ Texture2D<float4> Movers : register(t8);
 RWTexture2D<float4> ShineOut : register(u0); // rgb: root of how much is reflected. a: how blurry
 RWTexture2D<float4> FakeOut : register(u1);  // the part of the picture that is the game's own reflection
 
+Texture2D<float4> Flat : register(t9);       // where the surface faces without them, from the distance
+Texture2D<float3> Around : register(t10);
+
 [numthreads(8, 8, 1)]
 void Surface(uint2 id : SV_DispatchThreadID) {
     ShineOut[id] = 0; FakeOut[id] = 0;
     const float z = Z[id];
     if (z >= SkyAt) return;
-    const float3 look = normalize(Place(Cam[0], (id + 0.5) / Size, z));
-    if (!SurfaceKnown) {                                             // like plain varnish
-        const float k = 1.0 - saturate(-dot(Slope(Cam[0], id, 1), look));
-        ShineOut[id] = float4(sqrt(0.02 + 0.5 * k * k * k * k * k).xxx, 0.15);
-        return;
-    }
+    const float3 here = Place(Cam[0], (id + 0.5) / Size, z), look = normalize(here);
+    const uint2 h = min(id / Scale, Half - 1);
+    const float4 n = Flat[h];
+    const float k = 1.0 - saturate(-dot(Slope(Cam[0], id, 1), look)), clean = 1.0 - smoothstep(0.45, 0.75, n.w);
+    const float varnish = 0.09 + 0.91 * k * k * k * k * k;                    // every smooth thing mirrors more when looked at from the side
+    const bool mover = Moved && Movers[id].w > 0.5, ground = CameraKnown && n.z > 0.9 && abs(here.z + Cam[0].position.z) < 25.0;
+    const float light = smoothstep(0.02, 0.15, Luma(Around[h]));              // tires and black plastic are darker and duller than paint
+
     const uint2 p = min(uint2((id + 0.5) * DepthPart / Size), uint2(DepthPart) - 1);
-    const float3 gray = WithGray[p].rgb, black = WithBlack[p].rgb;
-    const float4 gloss = Gloss[p];
-    if (any(gray > 0.0)) {
-        const float3 shine = saturate((gray - black) * 1.992);
-        const float3 plain = Plain[p].rgb, now = LightKnown ? LightNow[p].rgb : plain;
-        // cars and the ball are polished, bricks and seats are not
-        const bool polished = gloss.a < 0.49 || (Moved && Movers[id].w > 0.5);
-        ShineOut[id] = float4(sqrt(shine), polished ? 0.02 : 0.12);
-        FakeOut[id] = float4(clamp(clamp(plain - black, 0.0, shine * 1.2) / max(max(plain, now), 1e-4), 0.0, 0.95), 1);
+    float3 told = 0; float most = 0.0; bool painted = true, ball = false;
+    if (SurfaceKnown) {
+        const float3 gray = WithGray[p].rgb; const float4 gloss = Gloss[p];
+        painted = any(gray > 0.0);
+        if (painted) { told = saturate((gray - WithBlack[p].rgb) * 1.992); ball = mover && gloss.a < 0.25; }
+        else {
+            // No reflection image, but sharp and strong highlights, like on rims. Tires, nets and bricks have wide or weak ones.
+            const float sharp = saturate((gloss.a - 0.501961) / 0.498039);
+            told = min(gloss.rgb, 1.0) * smoothstep(40.0, 200.0, sharp * sharp * 500.0);
+        }
+        most = Max3(told);
+    }
+    if (mover) {
+        const float part = !SurfaceKnown || painted ? lerp(0.9, 2.2, light) : 0.9 * light * smoothstep(0.1, 0.4, most);
+        ShineOut[id] = float4(sqrt(min(varnish * part * (ball ? 0.7 : 1.0), 0.9)).xxx, ball ? 0.16 : 0.024);
         return;
     }
-    // No reflection image, but sharp highlights, like on rims. Dull things have wide ones or none.
-    const float sharp = saturate((gloss.a - 0.501961) / 0.498039), power = sharp * sharp * 500.0;
-    const float3 bright = min(gloss.rgb, 1.0);
-    if (power < 24.0 || max(bright.r, max(bright.g, bright.b)) < 0.02) return;
-    const float k = 1.0 - saturate(abs(dot(normalize(Facing[p].xyz * 2.0 - 1.0 + 1e-5), look)));
-    const float3 shine = bright * smoothstep(20.0, 160.0, power) * (0.3 + 0.5 * k * k * k * k * k);
-    ShineOut[id] = float4(sqrt(saturate(shine)), clamp(1.6 * sqrt(2.0 / (power + 2.0)), 0.03, 0.4));
+    // Only what the game itself shows with a reflection gets one.
+    const float some = SurfaceKnown ? smoothstep(0.015, 0.10, most) : 1.0;
+    float share = 0.35 * varnish * some * clean, blurry = 0.12 + 0.48 * n.w;
+    if (ground && !SurfaceKnown) share *= 0.18;
+    else if (ground) {
+        // Wet and polished ground: the game's own colors of the lights around stay. What they never show are the cars and the ball,
+        // so those are added, soft and rippled like in water, never like in a clean mirror. Puddles show more than damp ground.
+        const float much = painted ? Luma(told) : 0.0, wet = smoothstep(0.012, 0.025, much) * lerp(0.55, 1.0, smoothstep(0.05, 0.16, much));
+        share = wet * max(0.30 + 0.6 * k * k * k, much); blurry = lerp(0.42, 0.28, wet);
+        const float3 plain = Plain[p].rgb, now = LightKnown ? LightNow[p].rgb : plain;
+        if (wet > 0.0) FakeOut[id] = float4(clamp(clamp(plain - WithBlack[p].rgb, 0.0, told * 1.2) / max(max(plain, now), 1e-4), 0.0, 0.95), 1);
+    }
+    ShineOut[id] = float4(sqrt(min(share, 0.9)).xxx, saturate(blurry));
 }
 
 // For every ray: which way the surface really faces, and how blurry its reflection is. Below zero: it reflects nothing.
 Texture2D<float> PolishZ : register(t1);
 Texture2D<float4> PolishN : register(t3);
 Texture2D<float4> ShineAll : register(t4);
+Texture2D<float4> Water : register(t5);      // a: how wet the ground is
 RWTexture2D<float4> PolishOut : register(u0);
 
 [numthreads(8, 8, 1)]
@@ -251,15 +269,30 @@ void Polish(uint2 id : SV_DispatchThreadID) {
     if (most < 0.055) return;
     const float4 n = PolishN[id];
     float3 face = n.xyz;
-    if (SurfaceKnown) {
-        const float3 told = Facing[min(uint2((at + 0.5) * DepthPart / Size), uint2(DepthPart) - 1)].xyz * 2.0 - 1.0;
-        if (dot(told, told) > 0.25) face = normalize(told);
-        if (dot(face, n.xyz) < -0.2) face = -face;                          // the other side of something two-sided
-    }
     const float3 look = normalize(Place(Cam[0], (id * Scale + 0.5) / Size, 1.0));
+    const float height = PolishZ[id] * dot(Place(Cam[0], (id * Scale + 0.5) / Size, 1.0), float3(0, 0, 1)) + Cam[0].position.z;
+    if (SurfaceKnown && CameraKnown && n.z > 0.97 && abs(height) < 25.0) {
+        // The ground's small bumps, which make water look like water. Some of the game's floors lean a few degrees as a whole,
+        // which nobody notices in a blurry picture, but in a real mirror the ball would show up next to itself. So only what
+        // differs from the surroundings counts.
+        const float2 to = DepthPart / Size;
+        const float3 told = Facing[min(uint2((at + 0.5) * to), uint2(DepthPart) - 1)].xyz * 2.0 - 1.0;
+        float3 usual = 0; float count = 0.0;
+        for (uint j = 0; j < 12; ++j) {
+            const float a = j * 2.39996, r = 6.0 + 3.5 * j;
+            const int2 q = clamp(int2((at + 0.5 + float2(cos(a), sin(a)) * r) * to), 0, int2(DepthPart) - 1);
+            const float3 t = Facing[q].xyz * 2.0 - 1.0;
+            if (dot(t, t) > 0.25 && dot(normalize(t), n.xyz) > 0.9) { usual += t; count += 1.0; }
+        }
+        if (count > 5.0 && dot(told, told) > 0.25) {
+            const float3 bump = told - usual / count;
+            face = normalize(n.xyz + bump * (0.8 * min(1.0, 0.05 / max(length(bump), 1e-4))));
+        }
+    }
     const float away = dot(face, look);
     if (away > -0.02) face = normalize(face - look * (away + 0.02));       // bumps can't face away from the camera
-    PolishOut[id] = float4(face, ShineAll[at].a * 0.25 + 0.10 * n.w * n.w);
+    // above 1: water, which only shows what moves or stands close by
+    PolishOut[id] = float4(face, ShineAll[at].a * 0.25 + 0.10 * n.w * n.w + (Water[at].a > 0.5 ? 1.0 : 0.0));
 }
 
 // ---------------------------------------------------------------- light from the surroundings
@@ -331,6 +364,7 @@ void Merge(uint2 id : SV_DispatchThreadID) {
 }
 
 Texture2D<float4> Polished : register(t8);
+Texture2D<float4> Moving : register(t7);
 RWTexture2D<float> ReachOut : register(u1);          // how far away the reflected thing is
 
 [numthreads(8, 8, 1)]
@@ -341,17 +375,23 @@ void Reflect(uint2 id : SV_DispatchThreadID) {
     LightOut[id] = 0; ReachOut[id] = 0;
     if (z >= SkyAt || n.w < 0.0) return;
     const float3 here = Place(c, (id * Scale + 0.5) / Size, z), look = normalize(here), flat = N[id].xyz;
-    const float2 e = Noise2(id, Frame % 64); const float r = n.w * sqrt(e.x), a = e.y * 2.0 * Pi;
+    const float2 e = Noise2(id, Frame % 64); const bool water = n.w >= 1.0;
+    const float r = (n.w - (water ? 1.0 : 0.0)) * sqrt(e.x), a = e.y * 2.0 * Pi;
     float3 dir = reflect(look, n.xyz);
-    const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
-    dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
+    if (water) dir = reflect(look, normalize(n.xyz + float3(cos(a), sin(a), 0) * r));      // wet ground stretches what it shows
+    else {
+        const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
+        dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
+    }
     const float under = dot(dir, flat);
     if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
     const float toward = saturate(-dot(dir, look));                  // rays that come back at the camera show nothing
-    const float3 hit = March(c, here + flat * (0.003 * z + 0.5), dir, clamp(z * 4.0, 1500.0, 14000.0), Steps * 3, Noise(id, Frame), 1.7, 20.0);
+    const float3 hit = March(c, here + flat * (0.003 * z + 0.5), dir, clamp(z * 4.0, 1500.0, 14000.0), Steps * 3, Noise(id, Frame), 1.7, water ? 150.0 : 20.0);     // a car is thick, its reflection must not show what is behind it
     if (hit.x < 0.0) return;
     const float2 edge = saturate(min(hit.xy, 1.0 - hit.xy) * 8.0);
-    const float sure = edge.x * edge.y * (1.0 - smoothstep(0.5, 0.95, toward));
+    float sure = edge.x * edge.y * (1.0 - smoothstep(0.5, 0.95, toward));
+    if (water && Place(c, hit.xy, Hz.SampleLevel(Point, hit.xy, 0)).z + c.position.z < 12.0) return;     // the ground doesn't mirror itself
+    if (water && !(Moved && Moving[min(uint2(hit.xy * Size), Size - 1)].w > 0.5)) sure *= 1.0 - smoothstep(150.0, 700.0, hit.z);
     LightOut[id] = float4(min(ColorNow.SampleLevel(Linear, hit.xy, 0), 12.0) * sure, sure); ReachOut[id] = hit.z;
 }
 
@@ -613,21 +653,28 @@ void Gather(uint2 p, float z, out float4 light, out float4 mirror, out float4 no
 float Night() { return clamp(0.08 / max(MoodNow[0], 1e-3), 0.10, 0.8); }
 float Dark() { return 1.0 - smoothstep(0.02, 0.10, MoodNow[0]); }                     // 1 in night arenas
 
+// Light from the surroundings on a surface. It may color and lift things, but a night arena stays a night arena.
+float3 Bounced(float3 c, float3 paint, float3 light) {
+    const float3 more = paint * lerp(Luma(light).xxx, light, 0.8) * (GiStrength * 1.6 / (1.0 + 0.8 * Luma(c)));
+    return more / (1.0 + Luma(more) / (0.6 * Luma(c) + 0.006));
+}
+
 float3 Relight(float3 c, uint2 p, float2 uv, float z) {
     if (z < SkyAt) {
         const float3 plain = c;
         float4 light, mirror, n;
         Gather(p, z, light, mirror, n);
         // The game's own reflection is the same picture everywhere. It makes room for the real one.
-        const float3 shine = Shine[p].rgb * Shine[p].rgb * ReflectionStrength;
-        const float seen = saturate(mirror.a * (WithRays ? 3.0 : 1.0));
+        const float water = Fake[p].a, seen = saturate(mirror.a * (WithRays ? lerp(3.0, 1.0, water) : 1.0));
+        const float share = min(Shine[p].r * Shine[p].r * ReflectionStrength, 0.9) * seen;
         c *= 1.0 - Fake[p].rgb * (seen * min(ReflectionStrength, 1.0));
         const float3 paint = c / (Max3(c) + 0.12);                   // the surface's own color, without the light on it
         // rays hit whole leaves, also where they have holes, so trees and grass would get too dark
         const float shade = lerp(1.0, pow(saturate(light.a), lerp(1.8, 1.2, Dark())), AoStrength * (WithRays ? 1.0 - 0.6 * saturate(n.w) : 1.0));
         // bright places already get plenty of light
-        c = c * shade + paint * light.rgb * (GiStrength * 1.6 * shade / (1.0 + 0.8 * Luma(c)));
-        c += Calm(mirror.rgb / max(mirror.a, 1e-3) * (min(shine, 0.95) * seen), 0.25 + 4.0 * MoodNow[0]);
+        c = c * shade + Bounced(c, paint, light.rgb) * shade;
+        // what a surface mirrors takes the place of its own color, so nothing gets brighter as a whole
+        c = c * (1.0 - share) + Calm(mirror.rgb / max(mirror.a, 1e-3) * share, lerp(0.05 + 1.5 * MoodNow[0], 0.15 + 3.0 * MoodNow[0], water));
         c = lerp(c, plain, smoothstep(SkyAt * 0.6, SkyAt, z));
     }
     const float air = (1.0 - exp(-min(z, 12000.0) / 9000.0)) * HazeStrength;
@@ -698,7 +745,7 @@ void Remember(uint2 id : SV_DispatchThreadID) {
     if (z < SkyAt) {
         const float4 light = Light[id];
         const float3 paint = c / (Max3(c) + 0.12);
-        c = c * lerp(1.0, pow(saturate(light.a), 1.8), AoStrength) + paint * min(light.rgb, 6.0) * (GiStrength * 1.6 / (1.0 + 0.8 * Luma(c)));
+        c = c * lerp(1.0, pow(saturate(light.a), 1.8), AoStrength) + Bounced(c, paint, min(light.rgb, 6.0));
     }
     Keep[id] = min(c, 24.0);
 }
