@@ -53,10 +53,10 @@ constexpr Engine kEngines[] = {
      "UE3 Style plus new lighting, worked out from the picture on your screen.",
      {"RocketSwap knows how far away everything in the picture is. From each spot it walks rays through the picture in small steps until they "
       "bump into something. That tells it which light and color reach that spot. Ultra walks 8 light rays per spot, with 22 steps each. "
-      "Upscaling is optional.",
+      "FSR 3 upscaling is optional.",
       "Nothing.",
       "Bounced light: green grass colors the bottom of a car. Contact shadows: soft shade under cars and in corners. "
-      "Reflections: on cars, the ball, glass and walls. Light beams: dust under the lamps.",
+      "Reflections: only on things that are shiny in the game, like cars, the ball, glass and puddles. Light beams: dust under the lamps.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It only knows what's on your screen. Things behind you, or hidden behind a car, can't show up in reflections or give off light. "
       "Sun shadows stay the game's own.",
@@ -65,14 +65,14 @@ constexpr Engine kEngines[] = {
      "UE3 Ray Marched, but the light follows real rays through a 3D copy of the arena.",
      {"RocketSwap rebuilds the arena, the cars and the ball as 3D shapes on your graphics card. Then it shoots rays from the picture through them, and "
       "the card's ray tracing hardware finds exactly what each ray hits. High shoots 2 light rays and 1 reflection ray for every 4 pixels, Max for "
-      "every single pixel. The last frames are mixed in, so the light comes out smooth. Upscaling is optional.",
+      "every single pixel. The last frames are mixed in, so the light comes out smooth. FSR 3 upscaling is optional.",
       "Bounced light, contact shadows and reflections. They also see things outside the picture, like the wall behind you. "
-      "Cars and the ball get cleaner, more polished reflections.",
+      "Each material reflects as much as it does in the game: cars, glass, the ball, metal and puddles do, tires and concrete don't.",
       "Light beams under the lamps, and the fine shade between blades of grass.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It's not full path tracing, and sun shadows stay the game's own. Things outside the picture use the colors they had when you last saw them.",
       "A graphics card with DirectX Raytracing 1.1, like GeForce RTX, Radeon RX 6000 or newer, or Intel Arc.",
-      "Very high, and extreme on Max. It can cut your FPS in half or worse, most of all at 1440p and 4K. Turn on upscaling to win a lot of it back.", kOfflinePlay}},
+      "Very high, and extreme on Max. It can cut your FPS in half or worse, most of all at 1440p and 4K. Turn on FSR 3 upscaling to win a lot of it back.", kOfflinePlay}},
 };
 constexpr const char* kNoRays = "DirectX Raytracing 1.1. Your graphics card or its driver doesn't have it. A driver update can help on newer cards.";
 
@@ -300,13 +300,15 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             const Row offlineRows[] = {
                 rays ? Row{"Ray tracing quality", "High shoots 3 rays for every 4 pixels, Max shoots 3 for every pixel. Max looks the cleanest and is the slowest."}
                      : Row{"Lighting quality", "How many rays every spot gets: 2, 4 or 8. More look smoother and cost more FPS."},
-                {"Upscaling", "More FPS, like DLSS and FSR, and it works on every graphics card. The game draws a smaller picture, and RocketSwap rebuilds the full size from "
-                              "the last few frames. Quality draws 67% of the width and height, Balanced 58% and Performance 50%."},
+                {"Upscaling", "More FPS on every graphics card. The game draws a smaller picture, and the full size is rebuilt from the last few frames. Ultra Quality draws 77% "
+                              "of the width and height, Quality 67%, Balanced 58% and Performance 50%. Native draws all of it: smoother edges, but no extra FPS."},
+                {"Upscaler", "What rebuilds the picture. FSR 3 is made by AMD and keeps thin lines cleaner. RocketSwap's own is a little faster."},
                 {"Switch the anti-cheat in Epic for me", "RocketSwap closes and reopens Epic before you play, and again after the game so online play works. "
                                                          "If this is off, you pick \"Launch without Anti-Cheat\" in Epic yourself."},
             };
             static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"}, rayQualities{"High", "Max"},
-                                                  upscaling{"Off", "Quality", "Balanced", "Performance"};
+                                                  upscaling{"Off", "Native", "Ultra Quality", "Quality", "Balanced", "Performance"},
+                                                  upscalers{"FSR 3", "RocketSwap"};
             float height = 0.0f;
             for (const auto& row : offlineRows) height += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
             ImRect box = TakeTop(area, height + m.md * 2.0f);
@@ -322,7 +324,11 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             offlineChanged |= Dropdown("##offlineUpscaling", ListRow(second, offlineRows[1].title, offlineRows[1].detail, dropdownWidth, false, DropdownHeight()),
                                        upscaling, settings_.upscale);
             const ImRect third = TakeTop(box, ListRowHeight(offlineRows[2].detail, width - dropdownWidth - m.xl * 3.0f));
-            offlineChanged |= Toggle(offlineRows[2].title, ListRow(third, offlineRows[2].title, offlineRows[2].detail, ToggleSize().x, false, ToggleSize().y),
+            RowDivider(ImRect(third.Min.x, third.Max.y, third.Max.x, third.Max.y + 1.0f), m.xl);
+            offlineChanged |= Dropdown("##offlineUpscaler", ListRow(third, offlineRows[2].title, offlineRows[2].detail, dropdownWidth, false, DropdownHeight()),
+                                       upscalers, settings_.upscaler);
+            const ImRect fourth = TakeTop(box, ListRowHeight(offlineRows[3].detail, width - dropdownWidth - m.xl * 3.0f));
+            offlineChanged |= Toggle(offlineRows[3].title, ListRow(fourth, offlineRows[3].title, offlineRows[3].detail, ToggleSize().x, false, ToggleSize().y),
                                      settings_.epicAuto);
             if (offlineChanged) save(old);
             SkipTop(area, m.x3l);

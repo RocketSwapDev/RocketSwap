@@ -722,6 +722,19 @@ float4 Sharp(Texture2D<float4> image, float2 uv, float2 size) {
     return sum / (bc.x * bc.y + bc.x * a.y + a.x * bc.y + d.x * bc.y + bc.x * d.y);
 }
 
+// For FSR 3: how far everything moved since the last picture, as a part of the picture and without the small shift of the upscaling.
+RWTexture2D<float2> MotionOut : register(u0);
+[numthreads(8, 8, 1)]
+void Motion(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0], old = Cam[1];
+    const float2 uv = (id + 0.5) / Size; const float z = Z[id];
+    float3 was = Project(old, Place(c, uv, z) + (z < Far * 0.99 ? c.position - old.position : 0.0));
+    was.xy -= old.shift * float2(0.5, -0.5);
+    const float4 moved = Moved ? Moves[id] : 0.0;
+    if (moved.w > 0.5) was = moved.xyz;
+    MotionOut[id] = was.z > 1.0 ? was.xy - (uv - c.shift * float2(0.5, -0.5)) : 0.0;
+}
+
 [numthreads(8, 8, 1)]
 void Upscale(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0], old = Cam[1];

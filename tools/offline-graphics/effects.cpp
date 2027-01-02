@@ -9,12 +9,12 @@
 namespace offline {
 namespace {
 enum Shader { PrepareCamera, Distance, DistanceMsaa, Match, Shrink, Normals, Surface, Polish, Bounce, Merge, Reflect, Settle, SettleMirror, Blur, BlurMirror, GlowDown, GlowUp,
-              Mood, Beams, Compose, Remember, Upscale, Finish, Count };
+              Mood, Beams, Compose, Remember, Upscale, Motion, Finish, Count };
 struct Code { const BYTE* data; size_t size; };
 const Code codes[Count] = {
 #define CODE(name) {g_##name, sizeof g_##name}
     CODE(PrepareCamera), CODE(Distance), CODE(DistanceMsaa), CODE(Match), CODE(Shrink), CODE(Normals), CODE(Surface), CODE(Polish), CODE(Bounce), CODE(Merge), CODE(Reflect), CODE(Settle), CODE(SettleMirror),
-    CODE(Blur), CODE(BlurMirror), CODE(GlowDown), CODE(GlowUp), CODE(Mood), CODE(Beams), CODE(Compose), CODE(Remember), CODE(Upscale), CODE(Finish)
+    CODE(Blur), CODE(BlurMirror), CODE(GlowDown), CODE(GlowUp), CODE(Mood), CODE(Beams), CODE(Compose), CODE(Remember), CODE(Upscale), CODE(Motion), CODE(Finish)
 #undef CODE
 };
 struct Constants {
@@ -184,6 +184,7 @@ bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, 
     bool ok = Make(device, distance_, w, h, DXGI_FORMAT_R32_FLOAT) && Make(device, halfColor_, hw, hh, color) && Make(device, normal_, hw, hh, light) &&
               Make(device, rays_, hw, hh, light) && Make(device, merged_, hw, hh, light) && Make(device, mirrorRays_, hw, hh, light) && Make(device, cleanMirror_, hw, hh, light) &&
               Make(device, shine_, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) && Make(device, fake_, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) && Make(device, polish_, hw, hh, light) && Make(device, reach_, hw, hh, DXGI_FORMAT_R16_FLOAT) &&
+              Make(device, motion_, w, h, DXGI_FORMAT_R16G16_FLOAT) &&
               Make(device, average_, gw / 8, gh / 8, color) && Make(device, beams_, gw / 2, gh / 2, color) && Make(device, small_, gw, gh, color);
     for (int i = 0; i < 2 && ok; ++i)
         ok = Make(device, halfDistance_[i], hw, hh, DXGI_FORMAT_R32_FLOAT) && Make(device, light_[i], hw, hh, light) && Make(device, mirror_[i], hw, hh, light) &&
@@ -271,11 +272,11 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
 
     // Everything the game set for its own compute shaders comes back afterwards.
     ComPtr<ID3D11ComputeShader> oldShader; ComPtr<ID3D11Buffer> oldConstants; ComPtr<ID3D11SamplerState> oldSamplers[2];
-    ID3D11ShaderResourceView* oldViews[16]{}; ID3D11UnorderedAccessView* oldWrites[2]{};
+    ID3D11ShaderResourceView* oldViews[16]{}; ID3D11UnorderedAccessView* oldWrites[Fsr::kWrites]{};
     ID3D11ClassInstance* instances[256]; UINT instanceCount = 256;
     context->CSGetShader(&oldShader, instances, &instanceCount);
     context->CSGetConstantBuffers(0, 1, &oldConstants); context->CSGetShaderResources(0, 16, oldViews);
-    context->CSGetUnorderedAccessViews(0, 2, oldWrites);
+    context->CSGetUnorderedAccessViews(0, Fsr::kWrites, oldWrites);
     for (UINT i = 0; i < 2; ++i) context->CSGetSamplers(i, 1, &oldSamplers[i]);
 
     auto& timer = timers_[frame_ % timers_.size()];
@@ -401,10 +402,21 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     Run(context, Remember, hw, hh, {cam, halfColor_.view.Get(), nullptr, nullptr, z, light}, {memory_[now].write.Get()});
     if (drawing.window) {
         c.reset = reset_ || bigReset_; set();
-        Run(context, Upscale, windowDesc.Width, windowDesc.Height, {cam, distance_.view.Get(), resultView_.Get(), nullptr, big_[last].view.Get(), halfDistance_[last].view.Get(), nullptr, moves_.view.Get()},
-            {big_[now].write.Get()});
-        c.size[0] = windowDesc.Width; c.size[1] = windowDesc.Height; c.sharpness = std::min(options.sharpness + 0.3f, 1.2f); set();
-        Run(context, Finish, windowDesc.Width, windowDesc.Height, {cam, nullptr, big_[now].view.Get()}, {windowWrite_.Get()});
+        bool done = false;
+        if (options.upscale == 2 && !noFsr_) {
+            Run(context, Motion, w, h, {cam, distance_.view.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, moves_.view.Get()}, {motion_.write.Get()});
+            const Fsr::Picture input{resultView_.Get(), distance_.view.Get(), motion_.view.Get(), w, h, windowDesc.Width, windowDesc.Height,
+                                     drawing.moveX, drawing.moveY, source.tanX, source.tanY, std::min(options.sharpness + 0.3f, 1.0f), c.reset != 0};
+            done = fsr_.Run(context, input, windowWrite_.Get());
+            noFsr_ = !done;                         // our own upscaling goes on in its place
+            context->CSSetConstantBuffers(0, 1, &constants); context->CSSetSamplers(0, 2, samplers);
+        }
+        if (!done) {
+            Run(context, Upscale, windowDesc.Width, windowDesc.Height, {cam, distance_.view.Get(), resultView_.Get(), nullptr, big_[last].view.Get(), halfDistance_[last].view.Get(), nullptr, moves_.view.Get()},
+                {big_[now].write.Get()});
+            c.size[0] = windowDesc.Width; c.size[1] = windowDesc.Height; c.sharpness = std::min(options.sharpness + 0.3f, 1.2f); set();
+            Run(context, Finish, windowDesc.Width, windowDesc.Height, {cam, nullptr, big_[now].view.Get()}, {windowWrite_.Get()});
+        }
         context->CopyResource(drawing.window, window_.Get());
         bigReset_ = false;
     } else {
@@ -413,8 +425,8 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     }
     if (measure) { context->End(timer.end.Get()); context->End(timer.disjoint.Get()); timer.waiting = true; }
 
-    ID3D11UnorderedAccessView* noWrites[2]{}; context->CSSetUnorderedAccessViews(0, 2, noWrites, nullptr);
-    context->CSSetShaderResources(0, 16, oldViews); context->CSSetUnorderedAccessViews(0, 2, oldWrites, nullptr);
+    ID3D11UnorderedAccessView* noWrites[Fsr::kWrites]{}; context->CSSetUnorderedAccessViews(0, Fsr::kWrites, noWrites, nullptr);
+    context->CSSetShaderResources(0, 16, oldViews); context->CSSetUnorderedAccessViews(0, Fsr::kWrites, oldWrites, nullptr);
     ID3D11Buffer* back = oldConstants.Get(); context->CSSetConstantBuffers(0, 1, &back);
     for (UINT i = 0; i < 2; ++i) { ID3D11SamplerState* s = oldSamplers[i].Get(); context->CSSetSamplers(i, 1, &s); }
     context->CSSetShader(oldShader.Get(), instances, instanceCount);

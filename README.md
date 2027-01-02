@@ -108,7 +108,7 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
       🔬 <b>UE3 Style</b> — tall 3D grass &amp; film colors inspired by Unreal Engine 6<br>
       💡 <b>UE3 Ray Marched</b> — Unreal Engine 6 inspired light, shadows &amp; reflections, offline only<br>
       💡 <b>UE3 Ray Tracing</b> — the same with real ray tracing, offline only &amp; extremely demanding<br>
-      🔼 <b>Upscaling</b> — more FPS for both, like DLSS and FSR, on every graphics card<br>
+      🔼 <b>Upscaling</b> — more FPS for both with AMD FSR 3, on every graphics card<br>
       🔬 <b>Invite by Epic ID</b> · <b>Auto GG</b> · <b>Hide Demo Smoke &amp; BOOM! Text</b>
     </td>
   </tr>
@@ -247,7 +247,7 @@ Bug reports, fixes and new features are welcome. Please read **[CONTRIBUTING.md]
 
 ## License
 
-RocketSwap is licensed under the **GNU General Public License v3.0**: see [LICENSE](LICENSE). Third-party code keeps its own license: Dear ImGui, nlohmann/json and miniz in `third_party/` (all MIT), and the notices in `assets/licenses/`. Offline bot matches are powered by **[RLBot](https://rlbot.org)** ([github.com/RLBot](https://github.com/RLBot), MIT License — see `assets/licenses/RLBot.LICENSE.txt`).
+RocketSwap is licensed under the **GNU General Public License v3.0**: see [LICENSE](LICENSE). Third-party code keeps its own license: Dear ImGui, nlohmann/json and miniz in `third_party/`, AMD's FidelityFX Super Resolution 3 in `tools/offline-graphics/fsr/amd` (all MIT), and the notices in `assets/licenses/`. Offline bot matches are powered by **[RLBot](https://rlbot.org)** ([github.com/RLBot](https://github.com/RLBot), MIT License — see `assets/licenses/RLBot.LICENSE.txt`).
 
 The artwork in `.github/readme` was made for this repository. RocketSwap is not affiliated with Psyonix or Epic Games.
 

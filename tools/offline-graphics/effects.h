@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+#include "fsr.h"
 #include "raytrace.h"
 #include "surface.h"
 
@@ -15,7 +16,7 @@ using Microsoft::WRL::ComPtr;
 // What the player picked in RocketSwap. Every strength goes from 0 to 2, 1 is normal.
 struct Options {
     bool enabled = true;
-    int upscale = 0;  // 1: the game draws smaller and the picture is upscaled. How much smaller is the game's own setting.
+    int upscale = 0;  // 1: the game draws smaller and the picture is upscaled, 2: with FSR 3. How much smaller is the game's own setting.
     int quality = 1;  // 0 Balanced, 1 High, 2 Ultra, 3 Ray Tracing, 4 Ray Tracing Max
     float light = 1.0f, shade = 1.0f, reflections = 1.0f, haze = 1.0f, beams = 1.0f, glow = 1.0f;
     float grade = 1.0f, sharpness = 0.5f, saturation = 1.18f, contrast = 1.25f, exposure = 1.0f;
@@ -48,6 +49,7 @@ public:
                 ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr, const Drawing& drawing = {}, const Surfaces::Images* surfaces = nullptr);
     void Forget() { reset_ = true; }
     const std::string& Error() const { return error_; }
+    const std::string& FsrError() const { return fsr_.Error(); }    // empty while FSR 3 works
     float Milliseconds() const { return milliseconds_; }
     ID3D11Texture2D* PictureBefore() const { return before_.Get(); }
     ID3D11Texture2D* LightImage() const { return lightCopy_.Get(); }
@@ -79,6 +81,7 @@ private:
     ComPtr<ID3D11Texture2D> before_, depthCopy_, lightCopy_, result_;
     ComPtr<ID3D11ShaderResourceView> beforeView_, resultView_, depthView_, lightView_, cameraView_;
     ComPtr<ID3D11UnorderedAccessView> resultWrite_, windowWrite_;
+    Fsr fsr_; Image motion_; bool noFsr_ = false;
     ComPtr<ID3D11Texture2D> window_; Image big_[2]; D3D11_TEXTURE2D_DESC windowDesc_{}; bool bigReset_ = true;
     ComPtr<ID3D11Buffer> cameraBuffer_;
     ComPtr<ID3D11RenderTargetView> movesTarget_;

@@ -102,6 +102,12 @@ int wmain(int argc, wchar_t** argv) {
             Check(scale() == "67.000000" && fs::exists(note));
             LowerScale(path, note, 50);                       // a second start without a clean-up in between
             Check(scale() == "50.000000");
+            LowerScale(path, note, 77);
+            Check(scale() == "77.000000");
+            RestoreScale(path, note);
+            Check(Read(path) == ini && !fs::exists(note));
+            LowerScale(path, note, 100);                      // Native draws everything, also when the player's own is lower
+            Check(scale() == "100.000000");
             RestoreScale(path, note);
             Check(Read(path) == ini && !fs::exists(note));
             LowerScale(path, note, 58);                       // the player picks another one in the game

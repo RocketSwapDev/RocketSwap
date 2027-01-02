@@ -130,7 +130,7 @@ struct State {
     DXGI_FORMAT format{};
     std::vector<DepthUse> depths;
     size_t depth = SIZE_MAX;                  // index of the depth in use
-    bool onScreen = false, finished = false, inside = false, broken = false;
+    bool onScreen = false, finished = false, inside = false, broken = false, fsrTold = false;
     UINT screenDraws = 0, sceneDraws = 0, lastPicture = 0, pictureAt = 1;
     UINT64 frame = 0, drawn = 0;
     Effects effects;
@@ -318,10 +318,12 @@ void Shift(bool move) {
     Real<SetViewsFn>(g.context, 44)(g.context, 1, &view); s.moved = move;
 }
 
-// The size the game draws its scene in, when it is smaller than the window.
+// The size the game draws its scene in, when it is smaller than the window. With upscaling on Native it is just as big,
+// and the last few pictures still smooth its edges.
 void Measure() {
     auto& s = g.reduced;
-    const bool smaller = s.known && s.view.TopLeftX == 0 && s.view.TopLeftY == 0 && s.view.Width < g.width * 0.985f && s.view.Width >= g.width * 0.3f &&
+    const float most = g.options.upscale ? g.width + 0.5f : g.width * 0.985f;
+    const bool smaller = s.known && s.view.TopLeftX == 0 && s.view.TopLeftY == 0 && s.view.Width < most && s.view.Width >= g.width * 0.3f &&
                          std::abs(s.view.Width / s.view.Height - static_cast<float>(g.width) / g.height) < 0.03f;
     const UINT width = smaller ? static_cast<UINT>(s.view.Width + 0.5f) : 0, height = smaller ? static_cast<UINT>(s.view.Height + 0.5f) : 0;
     if (width == s.width && height == s.height) return;
@@ -362,7 +364,7 @@ void NextSmall() {
     if (s.on && !s.picture && g.sceneDraws >= 40 && ++s.misses == 60) Log("no upscaling: the game's last step wasn't found");
     if (s.picture) s.misses = 0;
     s.on = g.options.upscale && g.options.enabled && !g.broken && !g.compare && s.width && s.misses < 60 && g.camera.known && g.cameraFresh;
-    if (g.options.upscale && !s.width && g.drawn == 200) Log("no upscaling: the game draws its scene in full size");
+    if (g.options.upscale && !s.width && g.drawn == 200) Log("no upscaling: the size of the game's scene is not known");
     s.picture = false; s.moveX = s.moveY = 0;
     if (!s.on) return;
     const float ratio = static_cast<float>(g.width) / static_cast<float>(s.width);
@@ -399,6 +401,7 @@ void DrawEffectsInner(bool beforeHud) {
     }
     if (++g.drawn == 1) Log("effects run: %ux%u, picture format %d, depth %ux%u format %d, %u draws, light values: %s, before the HUD: %s", g.width, g.height, g.format,
                             g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, g.effects.LightImage() ? "yes" : "no", beforeHud ? "yes" : "no");
+    if (!g.fsrTold && !g.effects.FsrError().empty()) { g.fsrTold = true; Log("no FSR 3, RocketSwap's own upscaling instead: %s", g.effects.FsrError().c_str()); }
     if (g.rays && g.rayTried && !g.tracer.Ready()) { g.rays = false; Log("ray tracing stopped: %s", g.tracer.Error().c_str()); }
     if (g.drawn == 100 || g.drawn == 300 || g.drawn == 600 || g.drawn % 1800 == 0) Log("effects take %.2f ms%s%s", g.effects.Milliseconds(), g.rays ? ", rays: " : "", g.rays ? g.tracer.Report().c_str() : "");
     if (g.capture && g.tracing) { Capture(screen.Get()); g.captured = true; }

@@ -76,7 +76,7 @@ inline std::vector<Feature> FindFeatures(const std::string& query) {
         {UnrealEngine, "UE3 Style", "ue6 ue3 unreal engine 6 inspired graphics tall 3d grass film colors shaders"},
         {UnrealEngine, "UE3 Ray Marched", "ue6 ue3 offline ray marching unreal engine 6 inspired global illumination reflections lighting no anti-cheat eac"},
         {UnrealEngine, "UE3 Ray Tracing", "ue6 ue3 offline raytracing unreal engine 6 inspired rtx dxr path tracing realistic graphics reflections extremely demanding"},
-        {UnrealEngine, "Upscaling", "dlss fsr fps performance render scale super resolution ue3 ray marched ray tracing"},
+        {UnrealEngine, "Upscaling", "dlss fsr 3 fsr3 amd fps native ultra quality balanced performance render scale super resolution anti-aliasing ue3 ray marched ray tracing"},
         {UnrealEngine, "Max graphics", "ultra quality detail mode shadows bloom"},
         {Settings, "Rocket League folder", "general game setup path location", 0},
         {Settings, "Launch with JoyToKey", "controller", 0},
