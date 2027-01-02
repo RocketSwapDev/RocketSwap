@@ -584,7 +584,7 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
         i.Flags = !sides ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_CULL_DISABLE : (sides == 2) != mirrored ? D3D12_RAYTRACING_INSTANCE_FLAG_TRIANGLE_FRONT_COUNTERCLOCKWISE : D3D12_RAYTRACING_INSTANCE_FLAG_NONE;
     };
     // Places in the pool start at a multiple of 3, so a place is also a number of triangles. What moves comes first and is told apart by its number.
-    if (moving) add(moving, 0, 0, Group::Solid, 0);
+    if (moving) add(moving, 0, 0, Group::Moving, 0);
     for (const auto& [key, mesh] : meshes_) for (const auto& k : mesh.kept) if (k.shape && count < kMostInstances) add(k.shape, k.at, k.number, k.group, mesh.sides);
     D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC scene{};
     scene.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL; scene.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
@@ -619,7 +619,6 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
     if (!clean) run(Step::Memorize, (width / 3 + 7) / 8, (height / 3 + 7) / 8);
     list->ResourceBarrier(1, &barrier);
     run(Step::Bounce, (width + 7) / 8, (height + 7) / 8);
-    run(Step::Mirror, (width + 7) / 8, (height + 7) / 8);
     list->ResourceBarrier(1, &barrier);
     barrier = Change(pool_.Get(), read, common); list->ResourceBarrier(1, &barrier);
     list->EndQuery(clock_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, static_cast<UINT>(now) * 2 + 1);

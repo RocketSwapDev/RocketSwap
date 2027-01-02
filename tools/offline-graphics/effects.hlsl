@@ -185,7 +185,24 @@ void Normals(uint2 id : SV_DispatchThreadID) {
     const float together = length(sum) / 9.0;                       // 1 on smooth things, low on grass and crowds
     const float rough = saturate((1.0 - together) * 4.0);
     const float3 wide = normalize(sum + Slope(c, p, 4) * 2.0 + 1e-6);
-    NormalOut[id] = float4(normalize(lerp(n, wide, saturate(rough * 1.5))), rough);
+    float3 face = normalize(lerp(n, wide, saturate(rough * 1.5)));
+    if (CameraKnown) {
+        // The pitch is flat, its grass isn't: blades and a second layer just above the floor seem to face everywhere, which gives
+        // dark and colored blocks. So where everything around lies as low as the grass, the surface faces up.
+        const float3 up = float3(0, 0, 1);
+        const float height = dot(Place(c, (p + 0.5) / Size, Z[p]), up) + c.position.z;
+        float low = height > -15.0 && height < 34.0 ? 1.0 : 0.0;
+        if (low > 0.0) {
+            for (uint j = 0; j < 12; ++j) {
+                const float a = j * 2.39996, r = 4.0 + 2.5 * j;
+                const int2 q = clamp(p + int2(float2(cos(a), sin(a)) * r), 0, int2(Size) - 1);
+                const float h = dot(Place(c, (q + 0.5) / Size, Z[q]), up) + c.position.z;
+                low += h > -20.0 && h < 40.0 ? 1.0 : 0.0;
+            }
+            face = normalize(lerp(face, up, smoothstep(0.7, 0.95, low / 13.0) * (1.0 - smoothstep(22.0, 34.0, height)) + 1e-4));
+        }
+    }
+    NormalOut[id] = float4(face, rough);
 }
 
 // ---------------------------------------------------------------- what things are made of
@@ -354,13 +371,14 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
     LightOut[id] = float4(light, open) / Rays;
 }
 
-// Traced rays don't know grass blades and small bumps. The picture does, so their fine shading is added to the traced light.
+// Traced rays don't know grass blades and small bumps. The picture does, so its shading stays and the rays add what they know better:
+// light and shadows from things the picture doesn't show. They hit whole leaves, also where those have holes, so rough things get less of it.
 Texture2D<float4> Traced : register(t3);
 Texture2D<float4> Drawn : register(t4);
 [numthreads(8, 8, 1)]
 void Merge(uint2 id : SV_DispatchThreadID) {
     const float4 t = Traced[id];
-    LightOut[id] = float4(t.rgb, t.a * lerp(1.0, Drawn[id].a, 0.65));
+    LightOut[id] = float4(t.rgb, lerp(t.a, 1.0, 0.6 * saturate(N[id].w)) * Drawn[id].a);
 }
 
 Texture2D<float4> Polished : register(t8);
@@ -665,12 +683,11 @@ float3 Relight(float3 c, uint2 p, float2 uv, float z) {
         float4 light, mirror, n;
         Gather(p, z, light, mirror, n);
         // The game's own reflection is the same picture everywhere. It makes room for the real one.
-        const float water = Fake[p].a, seen = saturate(mirror.a * (WithRays ? lerp(3.0, 1.0, water) : 1.0));
+        const float water = Fake[p].a, seen = saturate(mirror.a);
         const float share = min(Shine[p].r * Shine[p].r * ReflectionStrength, 0.9) * seen;
         c *= 1.0 - Fake[p].rgb * (seen * min(ReflectionStrength, 1.0));
         const float3 paint = c / (Max3(c) + 0.12);                   // the surface's own color, without the light on it
-        // rays hit whole leaves, also where they have holes, so trees and grass would get too dark
-        const float shade = lerp(1.0, pow(saturate(light.a), lerp(1.8, 1.2, Dark())), AoStrength * (WithRays ? 1.0 - 0.6 * saturate(n.w) : 1.0));
+        const float shade = lerp(1.0, pow(saturate(light.a), lerp(1.8, 1.2, Dark())), AoStrength);
         // bright places already get plenty of light
         c = c * shade + Bounced(c, paint, light.rgb) * shade;
         // what a surface mirrors takes the place of its own color, so nothing gets brighter as a whole

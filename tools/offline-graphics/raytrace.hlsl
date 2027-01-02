@@ -126,25 +126,23 @@ float3 SkyLight(float3 dir) {
 struct Hit { float t; bool sky; uint triangle_; float3 normal; };
 
 // Shapes are sorted into groups, see RayTracer::Judge. Leaves and fences are partly holes: every second ray ignores them.
-static const uint Solid = 1, Thin = 2, Everything = 0xff;
+static const uint Solid = 1, Thin = 2, Moves = 8, Everything = 0xff;
 // Like the game, rays see walls only from the front.
 #define Flags (RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES)
 
-Hit Shoot(float3 from, float3 dir, float least, float most, inout Dice dice, bool needNormal) {
+Hit Shoot(float3 from, float3 dir, float least, float most, inout Dice dice, uint which) {
     RayDesc ray; ray.Origin = from; ray.Direction = dir; ray.TMin = least; ray.TMax = most;
     RayQuery<Flags> q;
-    q.TraceRayInline(Scene, RAY_FLAG_NONE, Roll(dice) < 0.5 ? Solid : Solid | Thin, ray);
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, which & (Roll(dice) < 0.5 ? ~Thin : Everything), ray);
     q.Proceed();
     Hit h; h.t = most; h.sky = true; h.triangle_ = 0; h.normal = -dir;
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return h;
     h.t = q.CommittedRayT(); h.sky = false; h.triangle_ = q.CommittedInstanceID() + q.CommittedPrimitiveIndex();
-    if (needNormal) {
-        const uint at = h.triangle_ * 48;
-        const float3 a = asfloat(Corners.Load3(at)), b = asfloat(Corners.Load3(at + 16)), c = asfloat(Corners.Load3(at + 32));
-        const float3 n = cross(b - a, c - a); const float l = length(n);
-        h.normal = l > 1e-9 ? n / l : -dir;
-        if (dot(h.normal, dir) > 0.0) h.normal = -h.normal;
-    }
+    const uint at = h.triangle_ * 48;
+    const float3 a = asfloat(Corners.Load3(at)), b = asfloat(Corners.Load3(at + 16)), c = asfloat(Corners.Load3(at + 32));
+    const float3 n = cross(b - a, c - a); const float l = length(n);
+    h.normal = l > 1e-9 ? n / l : -dir;
+    if (dot(h.normal, dir) > 0.0) h.normal = -h.normal;
     return h;
 }
 
@@ -258,12 +256,20 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
         const float2 e = Spread(id, Frame * Rays + i);
         const float r = sqrt(e.x), a = e.y * 2.0 * Pi;
         const float3 dir = side * (r * cos(a)) + front * (r * sin(a)) + n * sqrt(1.0 - e.x);
-        const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, true);
+        Hit h;
+        if (from.z > -20.0 && from.z < 45.0 && dir.z > 0.0) {
+            // The pitch has several layers, like a floor and the grass above it. They must not take each other's light,
+            // so close to the floor only cars and the ball count, and everything else from above the grass on.
+            h = Shoot(from, dir, min((45.0 - from.z) / dir.z, 400.0), SkyAt, dice, Solid | Thin);
+            const Hit near = Shoot(from, dir, 0.0, h.t, dice, Moves);
+            if (!near.sky) h = near;
+        } else h = Shoot(from, dir, 0.0, SkyAt, dice, Solid | Thin | Moves);
         // the game already lit everything with the sky, so only light from surfaces is new
         if (h.sky) { open += 1.0; continue; }
         const float3 got = LightFrom(c, from + dir * h.t, h.normal, dice).rgb;
         light += got * min(1.0, 14.0 / max(Luma(got), 1e-3));
-        open += smoothstep(0.0, 1.0, saturate(h.t / contact));
+        // the arena's own shadows are in the picture already, those of cars and the ball are not
+        open += lerp(h.triangle_ < Moving ? 0.0 : 0.6, 1.0, smoothstep(0.0, 1.0, saturate(h.t / contact)));
     }
     LightOut[id] = float4(light, open) / Rays;
 }
@@ -293,7 +299,7 @@ void Mirror(uint2 id : SV_DispatchThreadID) {
         }
         const float under = dot(dir, flat);
         if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
-        const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, true);
+        const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, Solid | Thin | Moves);
         // what was never seen stays out: there the game's own reflection is the better guess
         // and in water the lights far around are already there, only what moves or stands close by is missing
         const float close = !water || h.triangle_ < Moving ? 1.0 : 1.0 - smoothstep(150.0, 700.0, h.t);

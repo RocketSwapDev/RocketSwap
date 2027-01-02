@@ -258,7 +258,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     const UINT partWidth = drawing.width ? std::min(drawing.width, depthDesc.Width) : depthDesc.Width, partHeight = drawing.height ? std::min(drawing.height, depthDesc.Height) : depthDesc.Height;
     const bool moving = tracer && tracer->Ready() && known;             // what moves is known
     bool traced = moving && tracer->Rays();
-    const UINT scale = traced && options.quality > 3 ? 1 : 2;
+    const UINT scale = 2;
     if (!Setup(device.Get()) || !Resize(device.Get(), pictureDesc, depthDesc, scale)) return false;
     if (drawing.window && !ResizeWindow(device.Get(), windowDesc)) return false;
 
@@ -341,19 +341,18 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     if (traced) {
         ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* none[2]{};
         context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 16, noViews);
-        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get(), polish_.texture.Get()}, hw, hh, scale, w, h, 2, 1, source.mirrored, reset_);
-        rayMirror = tracer->Mirror(); reach = tracer->Reach(); c.traced = traced;
+        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get(), polish_.texture.Get()}, hw, hh, scale, w, h, options.quality > 3 ? 6 : 2, 1, source.mirrored, reset_);
     }
     if (traced) {
         c.rays = 4; set();
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
+        c.rays = rays[quality]; set();
         Run(context, Merge, hw, hh, {cam, z, n, tracer->Light(), rays_.view.Get()}, {merged_.write.Get()});
         rayLight = merged_.view.Get();
     } else {
-        rayLight = rays_.view.Get(); rayMirror = mirrorRays_.view.Get(); reach = reach_.view.Get();
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
-        Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
     }
+    Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
     c.level = 0; set();
     Run(context, Settle, hw, hh, {cam, z, n, rayLight, light_[last].view.Get(), halfDistance_[last].view.Get(), age_[last].view.Get(), moves_.view.Get()},
         {light_[now].write.Get(), age_[now].write.Get()});
