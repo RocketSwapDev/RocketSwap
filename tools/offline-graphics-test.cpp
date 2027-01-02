@@ -1,4 +1,4 @@
-// Checks how UE6 Offline finds the game's camera, and that its file never stays in the way.
+// Checks how UE3 Ray Marched finds the game's camera, and that its file never stays in the way.
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -120,6 +120,6 @@ int main() {
     Camera();
     Holes();
     Sessions();
-    std::puts("UE6 Offline contracts passed");
+    std::puts("UE3 Ray Marched contracts passed");
     return 0;
 }

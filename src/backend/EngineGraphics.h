@@ -6,7 +6,7 @@
 
 #include "backend/GraphicsSettings.h"
 
-// Unreal Engine 3 and UE6 Style each keep their own graphics settings. The
+// Unreal Engine 3 and UE3 Style each keep their own graphics settings. The
 // game's file holds the ones of the engine in use; the other engine's wait in
 // RocketSwap's own file until the player switches back.
 namespace rs::graphics {

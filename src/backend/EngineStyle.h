@@ -7,7 +7,7 @@
 #include "backend/EngineGraphics.h"
 
 namespace rs::backend {
-// UE6 Style: taller arena grass, plainer pitches and film colors inside the stock game files.
+// UE3 Style: taller arena grass, plainer pitches and film colors inside the stock game files.
 // Applied last at launch and restored first after the game closes.
 struct EngineStyleSettings {
     bool enabled = false;
@@ -15,7 +15,7 @@ struct EngineStyleSettings {
     bool colors = true;
     int height = 15;          // the game's own grass is 8 units tall
     bool askGraphics = true;  // offer to max out the graphics before launching
-    // UE6 Offline: UE6 Style plus RocketSwap's own lighting, without the anti-cheat.
+    // UE3 Ray Marched and UE3 Ray Tracing: UE3 Style plus RocketSwap's own lighting, without the anti-cheat.
     bool offline = false;
     int offlineQuality = 1;      // 0 Balanced, 1 High, 2 Ultra
     bool rays = false;           // ray tracing, for strong graphics cards only
@@ -23,6 +23,7 @@ struct EngineStyleSettings {
     bool epicAuto = true;        // RocketSwap switches the anti-cheat off and on in Epic (EpicAntiCheat.h)
     bool Offline() const { return enabled && offline; }
     bool RayTracing() const { return Offline() && rays; }
+    const char* Name() const { return RayTracing() ? "UE3 Ray Tracing" : Offline() ? "UE3 Ray Marched" : enabled ? "UE3 Style" : "Unreal Engine 3"; }
 };
 EngineStyleSettings LoadEngineStyle();
 bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error);

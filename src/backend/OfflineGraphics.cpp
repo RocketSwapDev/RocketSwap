@@ -103,10 +103,10 @@ bool RemoveOfflineGraphics(const std::filesystem::path& game) {
 
 bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSettings& settings, std::string& error) {
     const auto folder = Binaries(game), exe = folder / L"RocketLeague.exe";
-    if (!RemoveOfflineGraphics(game)) { error = "The last UE6 Offline session is still open. Close Rocket League and try again."; return false; }
+    if (!RemoveOfflineGraphics(game)) { error = "The last game without the anti-cheat is still open. Close Rocket League and try again."; return false; }
     std::error_code ec;
     if (std::filesystem::exists(folder / offline::kLive, ec)) {
-        error = "Another graphics mod is installed (d3d11.dll in Rocket League's Binaries\\Win64 folder). Remove it to use UE6 Offline.";
+        error = std::string("Another graphics mod is installed (d3d11.dll in Rocket League's Binaries\\Win64 folder). Remove it to use ") + settings.Name() + ".";
         return false;
     }
     if (const auto seen = Look(exe); seen.antiCheat) {
@@ -115,7 +115,7 @@ bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSett
     }
     if (!WriteSettings(settings) || !WriteLayer(folder / offline::kParked)) {
         offline::Remove(folder);
-        error = "UE6 Offline could not be written to Rocket League's folder.";
+        error = std::string(settings.Name()) + " could not be written to Rocket League's folder.";
         return false;
     }
     std::lock_guard lock(mutex);

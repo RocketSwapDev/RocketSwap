@@ -113,7 +113,7 @@ file(GLOB_RECURSE ROCKETSWAP_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 
-# UE6 Offline: the graphics layer Rocket League loads when it runs without its
+# UE3 Ray Marched: the graphics layer Rocket League loads when it runs without its
 # anti-cheat. It travels inside RocketSwap.exe (see src/backend/OfflineGraphics.cpp).
 file(GLOB fxc_hints "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64")
 list(SORT fxc_hints COMPARE NATURAL ORDER DESCENDING)

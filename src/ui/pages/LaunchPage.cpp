@@ -198,7 +198,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 LogWarning("Launch", result.second);
                 PushToast(ToastTone::Warning, "Rocket League is starting", result.second);
             } else if (pick) {
-                LogInfo("Launch", "UE6 Offline is ready. In Epic, open your Library, click the three dots on Rocket League and pick \"Launch without Anti-Cheat\".");
+                LogInfo("Launch", std::string(backend::LoadEngineStyle().Name()) + " is ready. In Epic, open your Library, click the three dots on Rocket League and pick \"Launch without Anti-Cheat\".");
                 PushToast(ToastTone::Info, "One click left in Epic",
                           "Library > three dots on Rocket League > Launch without Anti-Cheat");
             } else if (epicPlan_ == backend::EpicPlan::Restarted) {
@@ -490,7 +490,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                         [titles,swaps,gameService,assets,gameRoot] {
                             titles->StopPreparedProxy();
                             const auto engineStyle = backend::RestoreEngineStyle(assets);
-                            if (!engineStyle.first) LogError("UE6 Style", engineStyle.second);
+                            if (!engineStyle.first) LogError("UE3 Style", engineStyle.second);
                             if(!swaps->RestoreSessionFiles())
                                 LogErrorDetailed("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]",swaps->LastError());
                             const auto aerialTrainer = backend::RestoreAerialTrainer(assets);

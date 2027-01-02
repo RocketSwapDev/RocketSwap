@@ -1,5 +1,5 @@
 // RocketSwap Offline Graphics. Rocket League loads this as d3d11.dll when it was started
-// without its anti-cheat, and it draws the UE6 Offline effects before the HUD.
+// without its anti-cheat, and it draws the UE3 Ray Marched effects before the HUD.
 // With the anti-cheat on it only passes calls through and changes nothing.
 #include <windows.h>
 #include <d3d11_1.h>

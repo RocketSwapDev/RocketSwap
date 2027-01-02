@@ -12,7 +12,7 @@
 namespace offline {
 using Microsoft::WRL::ComPtr;
 
-// Real ray tracing for UE6 Offline. The game can't do it, so a second graphics device traces the rays:
+// Real ray tracing for UE3 Ray Marched. The game can't do it, so a second graphics device traces the rays:
 // 1. while the game draws, its vertex shaders run once more and write down where every corner of a shape is,
 // 2. shapes that stay in place are kept, also when they leave the picture; cars and the ball are new in every frame,
 // 3. the second device traces rays through all of them and hands the light back.

@@ -93,8 +93,8 @@ inline std::string PublicError(const std::string& input) {
         return "Inventory session recovery could not finish. Close Rocket League and restart RocketSwap; use Settings > Repair if it repeats. [RS-R04]";
     if (lower.find("restore verification failed: tagame.upk") != std::string::npos)
         return "Item recovery could not verify the restored game file. Close Rocket League and restart RocketSwap; if it persists, contact support. [RS-R01]";
-    if (lower.find("ue6 style file changed elsewhere") != std::string::npos)
-        return "An arena file changed while UE6 Style was on, so RocketSwap left that file alone. Verify game files in your launcher, then launch again. [RS-R02]";
+    if (lower.find("ue3 style file changed elsewhere") != std::string::npos)
+        return "An arena file changed while UE3 Style was on, so RocketSwap left that file alone. Verify game files in your launcher, then launch again. [RS-R02]";
     if (lower.find("changed outside avatar preparation") != std::string::npos ||
         lower.find("changed outside the color session") != std::string::npos)
         return "A game file changed outside this session. Recovery was kept. Close Rocket League and retry recovery; contact support if it persists. [RS-R02]";

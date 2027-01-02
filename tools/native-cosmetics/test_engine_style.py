@@ -1,4 +1,4 @@
-"""UE6 Style contracts on made-up data. No game files and no running game needed."""
+"""UE3 Style contracts on made-up data. No game files and no running game needed."""
 import json
 import os
 from pathlib import Path

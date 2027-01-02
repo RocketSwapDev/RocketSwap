@@ -26,7 +26,7 @@ std::pair<bool, std::string> Run(const std::filesystem::path& assets, const std:
     const auto folder = Folder();
     if (restore && !std::filesystem::exists(folder / L"session.json")) return {true, ""};
     const auto helper = assets / L"tools/native-avatar/runtime/RocketSwap.NativeAvatar/RocketSwap.NativeAvatar.exe";
-    if (!std::filesystem::is_regular_file(helper)) return {false, "The UE6 Style helper is missing. Repair RocketSwap."};
+    if (!std::filesystem::is_regular_file(helper)) return {false, "The UE3 Style helper is missing. Repair RocketSwap."};
     std::filesystem::create_directories(folder);
     const auto result = folder / (L"result-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64()) + L".json");
     const auto steps = folder / L"progress.txt"; std::error_code stale; std::filesystem::remove(steps, stale);
@@ -46,10 +46,10 @@ std::pair<bool, std::string> Run(const std::filesystem::path& assets, const std:
     if (wait == WAIT_OBJECT_0) GetExitCodeProcess(process.hProcess, &exit);
     else { TerminateProcess(process.hProcess, 124); WaitForSingleObject(process.hProcess, 5000); }
     CloseHandle(process.hThread); CloseHandle(process.hProcess);
-    if (wait != WAIT_OBJECT_0) return {false, "UE6 Style timed out. Your recovery files were kept."};
+    if (wait != WAIT_OBJECT_0) return {false, "UE3 Style timed out. Your recovery files were kept."};
     Json value; std::ifstream(result) >> value;
     std::error_code ec; std::filesystem::remove(result, ec); std::filesystem::remove(steps, ec);
-    return {exit == 0 && value.value("success", false), value.value("message", std::string("UE6 Style failed."))};
+    return {exit == 0 && value.value("success", false), value.value("message", std::string("UE3 Style failed."))};
 } catch (const std::exception& e) { return {false, e.what()}; }
 }
 EngineStyleSettings LoadEngineStyle() {
@@ -79,10 +79,10 @@ bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error) tr
                 {"rayTracing", settings.rays}, {"rayTracingQuality", settings.rayQuality}, {"epicAuto", settings.epicAuto}}.dump(2);
     out.close();
     if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-        error = "UE6 Style settings could not be saved."; return false;
+        error = "UE3 Style settings could not be saved."; return false;
     }
     return true;
-} catch (...) { error = "UE6 Style settings could not be saved."; return false; }
+} catch (...) { error = "UE3 Style settings could not be saved."; return false; }
 std::pair<bool, std::string> PrepareEngineStyle(const std::filesystem::path& game, const std::filesystem::path& assets,
                                                 const std::function<void(float)>& progress) {
     const auto settings = LoadEngineStyle();

@@ -1,4 +1,4 @@
-// UE6 Offline with ray tracing: real rays through the arena's shapes, for bounced light, shading and reflections.
+// UE3 Ray Marched with ray tracing: real rays through the arena's shapes, for bounced light, shading and reflections.
 // The shapes come from the game's own draws (see raytrace.cpp). Rays also reach what the picture doesn't show.
 
 #define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), DescriptorTable(SRV(t2, numDescriptors = 8), UAV(u2, numDescriptors = 3))," \

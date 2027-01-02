@@ -2,7 +2,7 @@
 
 namespace rs::ui {
 
-// Shown before launching with UE6 Style while the graphics aren't maxed out.
+// Shown before launching with UE3 Style while the graphics aren't maxed out.
 enum class GraphicsPromptChoice { None, Launch, Settings };
 
 bool GraphicsPromptNeeded();

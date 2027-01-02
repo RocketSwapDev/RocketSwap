@@ -27,22 +27,69 @@
 namespace rs::ui {
 namespace {
 
-struct Engine { const char* name; const char* badge; BadgeTone tone; const char* detail; };
-constexpr Engine kEngines[] = {
-    {"Unreal Engine 3", "Default", BadgeTone::Neutral, "The normal Rocket League look. Nothing changes in your game."},
-    {"UE6 Style", "Experimental", BadgeTone::Warning, "Tall 3D grass, film colors and deeper shadows, inspired by Unreal Engine 6."},
-    {"UE6 Offline", "No online", BadgeTone::Warning, "UE6 Style plus ray marched lighting, shadows, reflections and light beams. Runs without the anti-cheat, "
-                                 "so only for free play, training, bots, LAN and replays."},
-    {"UE6 Ray Tracing", "Extremely demanding", BadgeTone::Error, "UE6 Offline with real ray tracing for light, shadows and reflections. Can cut your FPS "
-                                                                  "in half or worse, so it's only for strong graphics cards."},
-};
-constexpr Engine kNoRays{"UE6 Ray Tracing", "Not supported", BadgeTone::Neutral, "Your graphics card or its driver can't do this kind of ray tracing. "
-                                                                                 "A driver update can help on newer cards."};
+struct Mark { const char* text; BadgeTone tone; };
+// The same rows on every card, so they can be compared line by line.
+constexpr const char* kRows[] = {"How it works", "Ray traced", "Ray marched", "Other changes", "Limits", "Needs", "FPS cost", "Play"};
+constexpr int kRowCount = static_cast<int>(std::size(kRows)), kNeedsRow = 5;
+struct Engine { const char* name; Mark marks[3]; const char* summary; const char* rows[kRowCount]; };
 
-float EngineCardHeight(float width, const Engine& engine) {
+constexpr Mark kInspired{"Unreal Engine 6 inspired", BadgeTone::Accent}, kOfflineOnly{"Offline only", BadgeTone::Warning};
+constexpr const char* kOfflinePlay = "Offline only: free play, training, bots, LAN and replays. The game runs without its anti-cheat, so online matches don't work.";
+
+constexpr Engine kEngines[] = {
+    {"Unreal Engine 3", {{"Default", BadgeTone::Neutral}},
+     "The normal Rocket League look, just how Psyonix made it.",
+     {"Most of the light is painted onto the arena ahead of time. Shadows are simple, and cars reflect a ready-made picture "
+      "instead of what's really around them.",
+      "Nothing.", "Nothing.", "None. RocketSwap leaves the graphics alone.", nullptr, nullptr, "None.", "Everywhere, online too."}},
+    {"UE3 Style", {kInspired, {"Experimental", BadgeTone::Warning}},
+     "Tall grass and film colors. The lighting stays the game's own.",
+     {"Before each launch, RocketSwap swaps in changed copies of the arena and color files. Your original files come back when you close the game.",
+      "Nothing.", "Nothing. Light, shadows and reflections work like in Unreal Engine 3.",
+      "Tall 3D grass in 3 heights, up to 2.5 times taller than normal. Film colors with more contrast, deeper shadows and a softer glow. "
+      "Softer painted squares on some pitches.",
+      "A few arenas keep their normal grass or colors.", nullptr, "Some, mostly from the taller grass.", "Everywhere, online too."}},
+    {"UE3 Ray Marched", {kInspired, kOfflineOnly},
+     "UE3 Style plus new lighting, worked out from the picture on your screen.",
+     {"RocketSwap knows how far away everything in the picture is. From each spot it walks rays through the picture in small steps until they "
+      "bump into something. That tells it which light and color reach that spot. Ultra walks 8 light rays per spot, with 22 steps each.",
+      "Nothing.",
+      "Bounced light: green grass colors the bottom of a car. Contact shadows: soft shade under cars and in corners. "
+      "Reflections: on cars, the ball, glass and walls. Light beams: dust under the lamps.",
+      "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
+      "It only knows what's on your screen. Things behind you, or hidden behind a car, can't show up in reflections or give off light. "
+      "Sun shadows stay the game's own.",
+      nullptr, "Medium. About 3 ms per frame at 1440p on a Radeon RX 9070 XT, so 240 FPS can drop to about 140.", kOfflinePlay}},
+    {"UE3 Ray Tracing", {kInspired, kOfflineOnly, {"Extremely demanding", BadgeTone::Error}},
+     "UE3 Ray Marched, but the light follows real rays through a 3D copy of the arena.",
+     {"RocketSwap rebuilds the arena, the cars and the ball as 3D shapes on your graphics card. Every pixel then shoots rays through them, and the "
+      "card's ray tracing hardware finds exactly what each ray hits. High shoots 4 light rays and 2 reflection rays per pixel, Max shoots 20 and 6.",
+      "Bounced light, contact shadows and reflections. They also see things outside the picture, like the wall behind you. "
+      "Cars and the ball get cleaner, more polished reflections.",
+      "Light beams under the lamps, and the fine shade between blades of grass.",
+      "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
+      "It's not full path tracing, and sun shadows stay the game's own. Things outside the picture use the colors they had when you last saw them.",
+      "A graphics card with DirectX Raytracing 1.1, like GeForce RTX, Radeon RX 6000 or newer, or Intel Arc.",
+      "Extreme. It can cut your FPS in half or worse, most of all at 1440p and 4K.", kOfflinePlay}},
+};
+constexpr const char* kNoRays = "DirectX Raytracing 1.1. Your graphics card or its driver doesn't have it. A driver update can help on newer cards.";
+
+float LabelWidth() {
+    float width = 0.0f;
+    for (const char* row : kRows) width = std::max(width, draw::TextSize(type::Role::Label, row).x);
+    return std::ceil(width) + theme::M().lg;
+}
+
+const char* RowText(const Engine& engine, int row, bool disabled) { return disabled && row == kNeedsRow ? kNoRays : engine.rows[row]; }
+
+float EngineCardHeight(float width, const Engine& engine, bool disabled) {
     const auto& m = theme::M();
-    return m.xl * 2.0f + std::max(type::LineHeight(type::Role::SectionTitle), BadgeHeight()) + m.sm +
-           draw::TextWrappedHeight(type::Role::Body, width - m.xl * 2.0f, engine.detail);
+    const float inner = width - m.xl * 2.0f;
+    float height = m.xl * 2.0f + type::LineHeight(type::Role::SectionTitle) + m.xs + BadgeHeight() + m.sm +
+                   draw::TextWrappedHeight(type::Role::BodyStrong, inner, engine.summary) + m.sm;
+    for (int i = 0; i < kRowCount; ++i)
+        if (const char* text = RowText(engine, i, disabled)) height += m.sm + draw::TextWrappedHeight(type::Role::Body, inner - LabelWidth(), text);
+    return height;
 }
 
 bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool selected, bool disabled) {
@@ -56,15 +103,29 @@ bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool
                       selected ? m.borderWidth * 1.6f : m.borderWidth);
     draw::FocusRing(dl, state.bounds, m.radiusLg, state.focus);
     ImRect inner = Inset(state.bounds, m.xl);
-    ImRect title = TakeTop(inner, std::max(type::LineHeight(type::Role::SectionTitle), BadgeHeight()));
-    draw::TextIn(dl, type::Role::SectionTitle, title, disabled ? c.textTertiary : c.textPrimary, engine.name, draw::Align::Left);
-    BadgeOptions badge;
-    badge.tone = engine.tone;
-    StatusBadge(ImVec2(title.Min.x + draw::TextSize(type::Role::SectionTitle, engine.name).x + m.lg,
-                       title.GetCenter().y - BadgeHeight(badge) * 0.5f),
-                engine.badge, badge);
+    draw::TextIn(dl, type::Role::SectionTitle, TakeTop(inner, type::LineHeight(type::Role::SectionTitle)),
+                 disabled ? c.textTertiary : c.textPrimary, engine.name, draw::Align::Left);
+    SkipTop(inner, m.xs);
+    const ImRect line = TakeTop(inner, BadgeHeight());
+    float x = line.Min.x;
+    const auto mark = [&](const char* text, BadgeTone tone) {
+        BadgeOptions badge;
+        badge.tone = tone;
+        x += StatusBadge(ImVec2(x, line.Min.y), text, badge) + m.xxl;
+    };
+    for (const Mark& item : engine.marks) if (item.text) mark(item.text, disabled ? BadgeTone::Neutral : item.tone);
+    if (disabled) mark("Not supported on this PC", BadgeTone::Error);
     SkipTop(inner, m.sm);
-    draw::TextWrapped(dl, type::Role::Body, inner.Min, inner.GetWidth(), disabled ? c.textTertiary : c.textSecondary, engine.detail);
+    const float label = LabelWidth();
+    SkipTop(inner, draw::TextWrapped(dl, type::Role::BodyStrong, inner.Min, inner.GetWidth(), disabled ? c.textTertiary : c.textPrimary, engine.summary) + m.sm);
+    for (int i = 0; i < kRowCount; ++i) {
+        const char* text = RowText(engine, i, disabled);
+        if (!text) continue;
+        SkipTop(inner, m.sm);
+        draw::TextWrapped(dl, type::Role::Label, inner.Min, label, disabled ? c.textDisabled : c.textTertiary, kRows[i]);
+        SkipTop(inner, draw::TextWrapped(dl, type::Role::Body, ImVec2(inner.Min.x + label, inner.Min.y), inner.GetWidth() - label,
+                                         disabled ? c.textTertiary : c.textSecondary, text));
+    }
     return state.pressed;
 }
 
@@ -105,25 +166,26 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         const int columns = width >= 700.0f * scale ? 2 : 1;
         const float gap = m.md;
         const float cardWidth = (width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
-        float cardHeight = 0.0f;
-        const auto shown = [&](int i) -> const Engine& { return i == 3 && !raysWork_ ? kNoRays : kEngines[i]; };
-        for (int i = 0; i < count; ++i) cardHeight = std::max(cardHeight, EngineCardHeight(cardWidth, shown(i)));
-        cardHeight = std::ceil(cardHeight);
-        const int rows = count / columns;
+        const auto disabled = [&](int i) { return i == 3 && !raysWork_; };
         const int current = settings_.RayTracing() ? 3 : settings_.Offline() ? 2 : settings_.enabled ? 1 : 0;
-        const ImRect grid = TakeTop(area, cardHeight * static_cast<float>(rows) + gap * static_cast<float>(rows - 1));
+        ImRect row;
         for (int i = 0; i < count; ++i) {
-            const float x = grid.Min.x + static_cast<float>(i % columns) * (cardWidth + gap);
-            const float y = grid.Min.y + static_cast<float>(i / columns) * (cardHeight + gap);
+            if (i % columns == 0) {
+                float height = 0.0f;
+                for (int k = i; k < i + columns; ++k) height = std::max(height, EngineCardHeight(cardWidth, kEngines[k], disabled(k)));
+                if (i) SkipTop(area, gap);
+                row = TakeTop(area, std::ceil(height));
+            }
+            const float x = row.Min.x + static_cast<float>(i % columns) * (cardWidth + gap);
             const bool selected = current == i;
             static constexpr const char* ids[] = {"##engineUe3", "##engineUe6", "##engineOffline", "##engineRays"};
-            if (EngineCard(ids[i], ImRect(x, y, x + cardWidth, y + cardHeight), shown(i), selected, i == 3 && !raysWork_) && !selected) {
+            if (EngineCard(ids[i], ImRect(x, row.Min.y, x + cardWidth, row.Max.y), kEngines[i], selected, disabled(i)) && !selected) {
                 const auto before = settings_;
                 settings_.enabled = i > 0;
                 settings_.offline = i >= 2;
                 settings_.rays = i == 3;
                 if (save(before)) {
-                    std::string text = i == 3 ? "Turned on for your next launch, without the anti-cheat. If it runs too slowly, pick UE6 Offline instead."
+                    std::string text = i == 3 ? "Turned on for your next launch, without the anti-cheat. If it runs too slowly, pick UE3 Ray Marched instead."
                                      : i == 2 ? "Turned on for your next launch. RocketSwap starts the game without its anti-cheat."
                                      : i ? "Turned on for your next launch. The first launch takes a bit longer."
                                          : "Your next launch uses the normal look.";
@@ -133,7 +195,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
                         switch (SwitchEngineGraphics(context.services.game->Status().running)) {
                             case graphics::EngineSwitch::Kept: text += " Your normal graphics settings are saved."; break;
                             case graphics::EngineSwitch::Switched:
-                                text += i ? " Your UE6 graphics settings are back." : " Your normal graphics settings are back."; break;
+                                text += i ? " The graphics settings for this look are back." : " Your normal graphics settings are back."; break;
                             case graphics::EngineSwitch::Waiting: text += " Your graphics settings switch when you close Rocket League."; break;
                             case graphics::EngineSwitch::None: break;
                         }
@@ -180,7 +242,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     if (settings_.enabled) {
         const char* note = "Rocket League still runs on Unreal Engine 3. This only changes how it looks on your PC, and it can lower "
                            "your FPS. A few arenas keep their normal grass or colors.";
-        SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Style options", note, width) + m.md), "UE6 Style options", note);
+        SectionHeading(TakeTop(area, SectionHeadingHeight("UE3 Style options", note, width) + m.md), "UE3 Style options", note);
         struct Row { const char* title; const char* detail; };
         static constexpr Row rows[] = {
             {"Tall 3D grass", "Also softens the painted squares on some pitches. Needs Detail mode on High in the graphics settings below."},
@@ -223,10 +285,10 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         if (changed) save(before);
         SkipTop(area, m.x3l);
 
-        // --- UE6 Offline --------------------------------------------------
+        // --- UE3 Ray Marched and UE3 Ray Tracing --------------------------------------------------
         if (settings_.Offline()) {
             const bool rays = settings_.rays;
-            const char* heading = rays ? "UE6 Ray Tracing options" : "UE6 Offline options";
+            const char* heading = rays ? "UE3 Ray Tracing options" : "UE3 Ray Marched options";
             const char* about = rays ? "Ray tracing is extremely demanding. Every pixel gets its own light rays, so your FPS drops a lot, most of all at 1440p and 4K. "
                                        "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
                                        "To play online, pick another engine here first."
@@ -234,8 +296,8 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
                                        "To play online, pick another engine here first.";
             SectionHeading(TakeTop(area, SectionHeadingHeight(heading, about, width) + m.md), heading, about);
             const Row offlineRows[] = {
-                rays ? Row{"Ray tracing quality", "Max uses 4 times as many rays. It looks the cleanest and is the slowest."}
-                     : Row{"Lighting quality", "More rays look smoother and cost more FPS."},
+                rays ? Row{"Ray tracing quality", "High shoots 6 rays per pixel, Max shoots 26. Max looks the cleanest and is the slowest."}
+                     : Row{"Lighting quality", "How many rays every spot gets: 2, 4 or 8. More look smoother and cost more FPS."},
                 {"Switch the anti-cheat in Epic for me", "RocketSwap closes and reopens Epic before you play, and again after the game so online play works. "
                                                          "If this is off, you pick \"Launch without Anti-Cheat\" in Epic yourself."},
             };
@@ -264,7 +326,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             const bool running = context.services.game->Status().running;
             const bool maxed = level == GraphicsLevel::Max;
             const char* title = maxed ? "Your graphics are maxed out" : "Your graphics aren't maxed out";
-            const char* detail = maxed ? "UE6 Style can show everything."
+            const char* detail = maxed ? "Every effect can show."
                                  : running ? "Close Rocket League first, then max them out here."
                                            : "Sets every option below to its highest. Your original settings are backed up first.";
             ButtonOptions button;
@@ -289,9 +351,9 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     }
 
     DrawGraphicsPanel(area, context, settings_.enabled && settings_.grass
-        ? "These settings are only for UE6 Style and UE6 Offline. Your normal ones come back when you switch to Unreal Engine 3. Lower presets hide the tall grass."
-        : settings_.enabled ? "These settings are only for UE6 Style and UE6 Offline. Your normal ones come back when you switch to Unreal Engine 3."
-                            : "These are your normal settings. UE6 Style and UE6 Offline keep their own, so you can switch back at any time.");
+        ? "These settings are only for the 3 Unreal Engine 6 inspired looks. Your normal ones come back when you switch to Unreal Engine 3. Lower presets hide the tall grass."
+        : settings_.enabled ? "These settings are only for the 3 Unreal Engine 6 inspired looks. Your normal ones come back when you switch to Unreal Engine 3."
+                            : "These are your normal settings. The Unreal Engine 6 inspired looks keep their own, so you can switch back at any time.");
     SkipTop(area, PageBottomPadding());
     ReserveTo(area.Min.y);
     EndScrollArea();

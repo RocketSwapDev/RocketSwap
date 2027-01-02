@@ -108,7 +108,7 @@ inline constexpr const char* Effects = "Preparing headlights and effects";
 inline constexpr const char* Maps = "Preparing custom cars and maps";
 inline constexpr const char* Items = "Equipping your items";
 inline constexpr const char* Menu = "Preparing the menu and profile picture";
-inline constexpr const char* Style = "Preparing UE6 Style";
+inline constexpr const char* Style = "Preparing UE3 Style";
 inline constexpr const char* Epic = "Switching the anti-cheat in Epic";
 inline constexpr const char* Start = "Starting Rocket League";
 }

@@ -1,4 +1,4 @@
-"""UE6 Style: taller arena grass, plainer pitches and film colors inside the stock UE3 game files.
+"""UE3 Style: taller arena grass, plainer pitches and film colors inside the stock UE3 game files.
 
 Every edit keeps the package's size and layout. Only the compressed 128 KB blocks
 that hold an edited value are rewritten, each to exactly its original length, so a
@@ -27,11 +27,11 @@ def sha(data):return hashlib.sha256(data).hexdigest()
 
 def config(raw):
     result=dict(enabled=raw.get('enabled',False),grass=raw.get('grass',True),colors=raw.get('colors',True))
-    if any(type(value) is not bool for value in result.values()):raise ValueError('Invalid UE6 Style settings.')
+    if any(type(value) is not bool for value in result.values()):raise ValueError('Invalid UE3 Style settings.')
     for key,default,low,high in (('grassHeight',15,STOCK_HEIGHT,MAX_HEIGHT),('distance',6000,512,20000)):
         value=raw.get(key,default)
         if type(value) not in (int,float) or not math.isfinite(value) or not low<=value<=high:
-            raise ValueError('Invalid UE6 Style grass setting.')
+            raise ValueError('Invalid UE3 Style grass setting.')
         result[key]=float(value)
     return result
 
@@ -538,20 +538,20 @@ def restore(state,token=None):
     record=json.loads(journal.read_text('utf-8'))
     if token is not None and record['token']!=token:return
     avatar.closed();cooked=Path(record['cooked']).resolve()
-    if cooked.name.lower()!='cookedpcconsole' or cooked.parent.name.lower()!='tagame':raise ValueError('Invalid UE6 Style recovery directory.')
+    if cooked.name.lower()!='cookedpcconsole' or cooked.parent.name.lower()!='tagame':raise ValueError('Invalid UE3 Style recovery directory.')
     # Files on a drive that isn't connected may come back changed.
     if cooked.anchor and not Path(cooked.anchor).exists():
         raise ValueError('Reconnect the drive that has Rocket League to restore its arenas.')
     failed=[]
     for item in record['files']:
         name=item['name']
-        if not NAME.fullmatch(name) or not re.fullmatch('[a-f0-9]{64}',item['backup']):raise ValueError('Invalid UE6 Style recovery record.')
+        if not NAME.fullmatch(name) or not re.fullmatch('[a-f0-9]{64}',item['backup']):raise ValueError('Invalid UE3 Style recovery record.')
         path=cooked/name
-        if path.is_symlink():raise ValueError('UE6 Style recovery file is redirected.')
+        if path.is_symlink():raise ValueError('UE3 Style recovery file is redirected.')
         # A removed file, or one that a game update replaced, has nothing of ours in it.
         if not path.is_file() or path.stat().st_size!=item['size']:continue
         raw=(state/'backups'/item['backup']).read_bytes()
-        if sha(raw)!=item['backup']:raise ValueError('UE6 Style recovery backup failed verification.')
+        if sha(raw)!=item['backup']:raise ValueError('UE3 Style recovery backup failed verification.')
         with path.open('rb') as stream:
             if sha(stream.read(item['head']))!=item['headHash']:continue
             todo=[];known=True
@@ -567,7 +567,7 @@ def restore(state,token=None):
                 for offset,before in todo:
                     stream.seek(offset)
                     if stream.read(len(before))!=before:raise ValueError('Restored arena failed verification: '+name)
-    if failed:raise avatar.RecoveryError('A UE6 Style file changed elsewhere; its backup was kept: '+failed[0],
+    if failed:raise avatar.RecoveryError('A UE3 Style file changed elsewhere; its backup was kept: '+failed[0],
         'recovery_check',failed[0],'changed',session='EngineStyle',unresolved=','.join(failed[:8]))
     journal.unlink()
     for item in record['files']:(state/'backups'/item['backup']).unlink(missing_ok=True)
@@ -583,7 +583,7 @@ def prepare(args):
     avatar.closed();state=Path(args.state)
     if (state/'session.json').exists():avatar.restore_coordinated(state)
     settings=config(json.loads(args.config.read_text('utf-8')) if args.config.exists() else {})
-    if not settings['enabled'] or not (settings['grass'] or settings['colors']):return 'UE6 Style is off.'
+    if not settings['enabled'] or not (settings['grass'] or settings['colors']):return 'UE3 Style is off.'
     cooked=(args.game/'TAGame/CookedPCConsole').resolve()
     cache=state/'prepared';backups=state/'backups'
     cache.mkdir(parents=True,exist_ok=True);backups.mkdir(exist_ok=True)
@@ -594,7 +594,7 @@ def prepare(args):
     prune(cache,{r['cache'] for r in results if 'cache' in r})
     notice=''
     if problems:notice=' skipped='+str(len(problems))+' detail='+'; '.join(r['name']+' '+r['error'] for r in problems[:6])
-    if not ready:return 'UE6 Style was not prepared. No supported game file was found.'+notice
+    if not ready:return 'UE3 Style was not prepared. No supported game file was found.'+notice
     token=uuid.uuid4().hex;marker=state/('ready-'+token);records=[];work=[]
     for result in ready:
         path=cooked/result['name'];raw=(cache/result['cache']).read_bytes()[32:];backup=sha(raw)
@@ -609,9 +609,9 @@ def prepare(args):
     watcher=subprocess.Popen(command,creationflags=0x08000000,stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
     for _ in range(200):
         if marker.exists():break
-        if watcher.poll() is not None:raise ValueError('UE6 Style recovery could not start.')
+        if watcher.poll() is not None:raise ValueError('UE3 Style recovery could not start.')
         time.sleep(.05)
-    else:watcher.terminate();raise ValueError('UE6 Style recovery did not become ready.')
+    else:watcher.terminate();raise ValueError('UE3 Style recovery did not become ready.')
     avatar.atomic(state/'session.json',json.dumps(dict(kind=KIND,cooked=str(cooked),token=token,watcher=watcher.pid,files=records)).encode())
     try:
         for number,(path,ranges) in enumerate(work):
@@ -627,5 +627,5 @@ def prepare(args):
                     if stream.read(len(after))!=after:raise ValueError('An installed arena failed verification: '+path.name)
     except Exception:avatar.restore_coordinated(state,token);raise
     arenas=sum(r['name'].lower()!='startup.upk' for r in ready)
-    return ('UE6 Style prepared. arenas='+str(arenas)+' colors='+('1' if settings['colors'] and len(ready)>arenas else '0')+notice+
+    return ('UE3 Style prepared. arenas='+str(arenas)+' colors='+('1' if settings['colors'] and len(ready)>arenas else '0')+notice+
             ' Originals restore after game exit.')

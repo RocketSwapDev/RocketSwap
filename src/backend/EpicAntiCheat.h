@@ -3,7 +3,7 @@
 #include <string>
 #include <utility>
 
-// UE6 Offline from Epic: Epic only starts Rocket League without its anti-cheat when -noeac is in
+// UE3 Ray Marched from Epic: Epic only starts Rocket League without its anti-cheat when -noeac is in
 // the game's launch options. RocketSwap adds it before such a start and takes it out again after
 // the game closes. Epic reads its settings when it opens, so it restarts both times.
 namespace rs::backend {

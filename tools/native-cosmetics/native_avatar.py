@@ -269,7 +269,7 @@ def relocated_cooked(recorded, game=None):
 
 
 def restore_engine_style(state, records, token):
-    """Undo UE6 Style first: it edits arenas and Startup.upk on top of every other session."""
+    """Undo UE3 Style first: it edits arenas and Startup.upk on top of every other session."""
     layer=state.parent/'EngineStyle'
     if state.name==layer.name or not (layer/'session.json').exists(): return
     # The watcher of an older session must not undo what the next launch applied.

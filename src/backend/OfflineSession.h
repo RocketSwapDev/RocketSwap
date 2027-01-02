@@ -7,7 +7,7 @@
 #include <iterator>
 #include <string>
 
-// UE6 Offline: one game session with RocketSwap's graphics layer.
+// UE3 Ray Marched: one game session with RocketSwap's graphics layer.
 // The layer waits next to the game under its own name. It only becomes d3d11.dll once the
 // game is seen starting without the anti-cheat, and it parks itself again as soon as the
 // game has loaded it. So it is never in the way of a normal start.

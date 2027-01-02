@@ -6,7 +6,7 @@
 #include "backend/OfflineSession.h"
 
 namespace rs::backend {
-// Gets UE6 Offline ready for the next start of the game and watches it in the background.
+// Gets UE3 Ray Marched or UE3 Ray Tracing ready for the next start of the game and watches it in the background.
 // error says what the player can do when it is not possible.
 bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSettings& settings, std::string& error);
 // Takes the layer out again. False when it is still in the way of a normal start.

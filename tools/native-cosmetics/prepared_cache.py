@@ -21,7 +21,7 @@ def digest(path):
 
 # Written into the packaged helper by its .spec file.
 IDENTITY_FILE = 'implementation.txt'
-# These never make a file that is cached here: UE6 Style has its own cache.
+# These never make a file that is cached here: UE3 Style has its own cache.
 NOT_BUILDERS = ('engine_style.py',)
 
 

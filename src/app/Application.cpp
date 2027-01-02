@@ -294,7 +294,7 @@ bool RunColorPatcherRestore(const std::filesystem::path& patcher,
     return false;
 }
 
-// Tells the player whether UE6 Offline made it into the game.
+// Tells the player whether UE3 Ray Marched or UE3 Ray Tracing made it into the game.
 void ReportOfflineGraphics() {
     if (const auto [good, text] = backend::TakeEpicNews(); !text.empty()) {
         good ? ui::LogInfo("Epic", text) : ui::LogWarning("Epic", text);
@@ -304,17 +304,18 @@ void ReportOfflineGraphics() {
     const auto now = backend::OfflineGraphicsState();
     if (now == last) return;
     last = now;
-    const auto warn = [](const char* text) {
-        ui::LogWarning("UE6 Offline", text);
-        ui::PushToast(ui::ToastTone::Warning, "UE6 Offline is not on", text);
+    const std::string name = backend::LoadEngineStyle().rays ? "UE3 Ray Tracing" : "UE3 Ray Marched";
+    const auto warn = [&](const std::string& text) {
+        ui::LogWarning(name.c_str(), text);
+        ui::PushToast(ui::ToastTone::Warning, name + " is not on", text);
     };
     switch (now) {
         case offline::State::Running:
-            ui::LogInfo("UE6 Offline", "The game uses RocketSwap's lighting. F10 turns it on and off.");
-            ui::PushToast(ui::ToastTone::Success, "UE6 Offline is on", "Press F10 in the game to compare. Online matches don't work in this mode.");
+            ui::LogInfo(name.c_str(), "The game uses RocketSwap's lighting. F10 turns it on and off.");
+            ui::PushToast(ui::ToastTone::Success, name + " is on", "Press F10 in the game to compare. Online matches don't work in this mode.");
             break;
         case offline::State::Stopped:
-            warn("Rocket League closed while it was starting with UE6 Offline. Try again or pick another engine. If it happens again, send us "
+            warn("Rocket League closed while it was starting with " + name + ". Try again or pick another engine. If it happens again, send us "
                  "layer.log from %LOCALAPPDATA%\\RocketSwapRS\\OfflineGraphics."); break;
         case offline::State::AntiCheat:
             warn("Rocket League started with its anti-cheat, so nothing was added. Close it, launch again and pick \"Launch without Anti-Cheat\"."); break;
@@ -369,11 +370,11 @@ bool RevertRocketSwapGameMods(backend::ServiceHub hub, const std::filesystem::pa
 
     if (!backend::RemoveOfflineGraphics(std::filesystem::u8path(game.installPath))) {
         ok = false;
-        ui::LogError("UE6 Offline", "Its graphics file could not be removed. Delete d3d11.dll in Rocket League's Binaries\\Win64 folder.");
+        ui::LogError("Unreal Engine", "RocketSwap's lighting file could not be removed. Delete d3d11.dll in Rocket League's Binaries\\Win64 folder.");
     }
     // Applied last on the arenas and Startup.upk, so it is undone first.
     const auto engineStyle = backend::RestoreEngineStyle(assets);
-    if (!engineStyle.first) { ok = false; ui::LogError("UE6 Style", engineStyle.second); }
+    if (!engineStyle.first) { ok = false; ui::LogError("UE3 Style", engineStyle.second); }
 
     if (!ui::CustomTexturesPage::RestoreSessionTextures(assets, game.installPath)) {
         ok = false;

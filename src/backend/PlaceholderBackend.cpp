@@ -3659,14 +3659,14 @@ public:
             lastError_ = "Rocket League's game folder was not found. Select its folder in Settings before launching. [RS-F02]";
             return false;
         }
-        // Nothing of UE6 Offline may be in the way of a start with the anti-cheat.
+        // Nothing of UE3 Ray Marched or UE3 Ray Tracing may be in the way of a start with the anti-cheat.
         const auto engineStyle = LoadEngineStyle();
         if (!RemoveOfflineGraphics(launchRoot)) {
-            lastError_ = "UE6 Offline's graphics file is still in Rocket League's Binaries\\Win64 folder. Delete d3d11.dll there and try again.";
+            lastError_ = "RocketSwap's lighting file is still in Rocket League's Binaries\\Win64 folder. Delete d3d11.dll there and try again.";
             return false;
         }
         launchProgress.Start(launch_step::Menu);
-        // UE6 Style is applied on top of everything else, so undo it first.
+        // UE3 Style is applied on top of everything else, so undo it first.
         const auto styleRecovery = RestoreEngineStyle(ExecutableFolder() / L"assets");
         if (!styleRecovery.first) { lastError_ = styleRecovery.second; return false; }
         const auto inventoryRecovery = RestoreNativeInventory(ExecutableFolder() / L"assets");
@@ -3779,14 +3779,14 @@ public:
         } styleGuard{rollbackStyle};
         if (LoadEngineStyle().enabled) {
             launchProgress.Start(launch_step::Style);
-            rs::ui::LogInfo("UE6 Style", "Preparing the arenas. The first launch takes a bit longer.");
+            rs::ui::LogInfo("UE3 Style", "Preparing the arenas. The first launch takes a bit longer.");
         }
         const auto style = PrepareEngineStyle(launchRoot, assetsRoot, [](float done) { launchProgress.Part(done); });
-        if (!style.first || style.second.rfind("UE6 Style was not prepared", 0) == 0)
-            rs::ui::LogWarningDetailed("UE6 Style",
-                "UE6 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);
+        if (!style.first || style.second.rfind("UE3 Style was not prepared", 0) == 0)
+            rs::ui::LogWarningDetailed("UE3 Style",
+                "UE3 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);
         else if (!style.second.empty())
-            rs::ui::LogInfo("UE6 Style", style.second);
+            rs::ui::LogInfo("UE3 Style", style.second);
 
         // Arm the shared launch-scoped Epic display proxy when Name Spoofing or
         // Fake Friends has an active rule. The helper reads per-user config

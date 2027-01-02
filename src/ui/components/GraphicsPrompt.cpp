@@ -24,7 +24,7 @@ void RememberChoice() {
     auto settings = backend::LoadEngineStyle();
     settings.askGraphics = false;
     std::string error;
-    if (!backend::SaveEngineStyle(settings, error)) PushToast(ToastTone::Warning, "UE6 Style", error);
+    if (!backend::SaveEngineStyle(settings, error)) PushToast(ToastTone::Warning, "Unreal Engine", error);
 }
 }  // namespace
 
@@ -45,7 +45,7 @@ GraphicsPromptChoice DrawGraphicsPrompt(bool gameRunning) {
     const float scale = theme::Active().scale();
     const float width = std::min(600.0f * scale, ImGui::GetMainViewport()->Size.x - 40.0f * scale);
     const float innerWidth = width - m.xxl * 2.0f;
-    const char* message = "UE6 Style looks best with every graphics setting at its highest. "
+    const char* message = "The Unreal Engine 6 inspired looks are at their best with every graphics setting at its highest. "
                           "The tall grass only shows when Detail mode is High.";
     const char* note = "This can lower your FPS. Your normal settings are saved and come back when you switch to Unreal Engine 3.";
     const float messageHeight = draw::TextWrappedHeight(type::Role::ReadingBody, innerWidth, message);

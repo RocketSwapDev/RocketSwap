@@ -1,4 +1,4 @@
-// UE6 Offline: lighting added on top of the finished picture, from its colors and depth.
+// UE3 Ray Marched: lighting added on top of the finished picture, from its colors and depth.
 // Everything here is ray marched in screen space, so light from things outside the
 // picture is not known. Positions are relative to the camera, along the world's axes.
 

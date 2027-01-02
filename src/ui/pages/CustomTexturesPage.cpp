@@ -781,7 +781,7 @@ std::pair<bool, std::string> ImportPack(int category,
 
 std::pair<bool, std::string> RunBackend(const std::filesystem::path& executable,
                                         const std::filesystem::path& config) {
-  // UE6 Style lies on top of Startup.upk until the last game session is undone.
+  // UE3 Style lies on top of Startup.upk until the last game session is undone.
   const auto style = backend::RestoreEngineStyle(
       executable.parent_path().parent_path().parent_path());
   if (!style.first) return style;
