@@ -136,7 +136,7 @@ struct State {
     Effects effects;
     RayTracer tracer; bool rays = false, rayTried = false, tracerBroken = false, inLight = false; ULONGLONG lastScene = 0;   // rays: picked when the game started
     Options options; Reduced reduced;
-    Surfaces surfaces; bool noSurfaces = false, surfacesKnown = false;
+    Surfaces surfaces; bool noSurfaces = false, surfacesKnown = false; Flames flames; bool noFlames = false;
     fs::file_time_type optionsTime{};
     ComPtr<ID3D11Texture2D> saved; UINT savedDraws = 0;     // depth from before the game cleared it
     CameraSource camera; UINT cameraSlot = 0, cameraDraw = 0, cameraMisses = 0;
@@ -223,11 +223,12 @@ void Capture(ID3D11Texture2D* screen) {
     Save(folder / L"shine.raw", g.effects.ShineImage()); Save(folder / L"fake.raw", g.effects.FakeImage()); Save(folder / L"mirror.raw", g.effects.MirrorImage());
     Save(folder / L"light.raw", g.effects.LightImage()); Save(folder / L"moving.raw", g.effects.MovingImage());
     for (const auto& [file, image] : g.surfaces.All()) Save(folder / file, image);
+    Save(folder / L"flames.raw", g.flames.Image());
     std::ofstream(folder / L"frame.txt") << g.trace;
     std::ofstream info(folder / L"info.txt");
     info << "camera=" << g.camera.known << " slot=" << g.cameraSlot << " at=" << g.camera.at << " flipped=" << g.camera.flipped << " position=" << g.camera.position
          << " tanX=" << g.camera.tanX << " tanY=" << g.camera.tanY << " scale=" << g.camera.scale << " offset=" << g.camera.offset
-         << "\nmilliseconds=" << g.effects.Milliseconds() << "\nrays=" << (g.tracer.Ready() ? g.tracer.Report() : "off") << "\nmaterials=" << g.surfaces.Report() << "\n";
+         << "\nmilliseconds=" << g.effects.Milliseconds() << "\nrays=" << (g.tracer.Ready() ? g.tracer.Report() : "off") << "\nmaterials=" << g.surfaces.Report() << "\nflames=" << g.flames.Report() << g.flames.Error() << "\n";
     Log("captured");
 }
 
@@ -396,7 +397,7 @@ void DrawEffectsInner(bool beforeHud) {
     Surfaces::Images surfaces{};
     const bool known = !g.noSurfaces && g.surfaces.Finish(g.context, g.depths[best].desc.Width, g.depths[best].desc.Height, surfaces);
     if (known != g.surfacesKnown) { g.surfacesKnown = known; Log(known ? "the materials say what reflects, %u things do" : "the materials say nothing (%u): %s", g.surfaces.Measured(), g.surfaces.Error().c_str()); }
-    if (!g.effects.Render(g.context, g.reduced.on ? g.reduced.image.Get() : screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, &g.tracer, drawing, known ? &surfaces : nullptr)) {
+    if (!g.effects.Render(g.context, g.reduced.on ? g.reduced.image.Get() : screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, &g.tracer, drawing, known ? &surfaces : nullptr, g.noFlames ? nullptr : &g.flames)) {
         g.broken = true; Log("effects stopped: %s", g.effects.Error().c_str());
         return;
     }
@@ -404,7 +405,7 @@ void DrawEffectsInner(bool beforeHud) {
                             g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, g.effects.LightImage() ? "yes" : "no", beforeHud ? "yes" : "no");
     if (!g.fsrTold && !g.effects.FsrError().empty()) { g.fsrTold = true; Log("no FSR 3, RocketSwap's own upscaling instead: %s", g.effects.FsrError().c_str()); }
     if (g.rays && g.rayTried && !g.tracer.Ready()) { g.rays = false; Log("ray tracing stopped: %s", g.tracer.Error().c_str()); }
-    if (g.drawn == 100 || g.drawn == 300 || g.drawn == 600 || g.drawn % 1800 == 0) Log("effects take %.2f ms%s%s", g.effects.Milliseconds(), g.rays ? ", rays: " : "", g.rays ? g.tracer.Report().c_str() : "");
+    if (g.drawn == 100 || g.drawn == 300 || g.drawn == 600 || g.drawn % 1800 == 0) Log("effects take %.2f ms%s%s, see-through: %s%s", g.effects.Milliseconds(), g.rays ? ", rays: " : "", g.rays ? g.tracer.Report().c_str() : "", g.flames.Report().c_str(), g.flames.Error().c_str());
     if (g.capture && g.tracing) { Capture(screen.Get()); g.captured = true; }
 }
 
@@ -483,6 +484,13 @@ void Material(const RayTracer::Call* drawn) {
     g.inside = false;
 }
 
+// The same for flames, smoke and everything else that is see-through.
+void Burn(const RayTracer::Call& drawn) {
+    g.inside = true;
+    __try { g.flames.Draw(g.context, drawn, g.surfaces.Adds()); } __except (EXCEPTION_EXECUTE_HANDLER) { g.noFlames = true; Log("flames in puddles stopped after error 0x%08lx", GetExceptionCode()); }
+    g.inside = false;
+}
+
 void BeforeDraw(const RayTracer::Call& call) {
     const UINT count = call.count;
     if (g.tracing) ++g.traceDraws;
@@ -528,7 +536,7 @@ void FindWindowOf(ID3D11DeviceContext* context, UINT count, ID3D11RenderTargetVi
     if (g.context) Log("the game draws with another device now");
     g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0; g.depths.clear();
     g.saved.Reset(); g.cameraNow.Reset(); g.cameraFresh = false; for (auto& probe : g.probes) probe = {};   // they belong to the other device
-    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false; g.reduced = {}; g.surfaces = {};
+    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false; g.reduced = {}; g.surfaces = {}; g.flames = {};
 }
 
 void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
@@ -572,6 +580,7 @@ template <class T> void Around(ID3D11DeviceContext* c, const RayTracer::Call& ca
     if (mine) BeforeDraw(call);
     draw();
     if (mine && g.surfaces.Again()) Material(&call);
+    if (mine && g.surfaces.Glows() && !g.noFlames) Burn(call);
 }
 void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c, UINT n, UINT s) { Around(c, {n, 0, s, 0, 0, false}, [&] { Real<DrawFn>(c, 13)(c, n, s); }); }
 void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b) { Around(c, {n, 0, s, b, 0, true}, [&] { Real<DrawIndexedFn>(c, 12)(c, n, s, b); }); }
@@ -609,7 +618,7 @@ void** OwnTable(void* object) {
     return table;
 }
 
-// Ray tracing needs to know the game's vertex shaders from the start, and the reflections its pixel shaders.
+// The game's vertex shaders say where things are, its pixel shaders what reflects. Both have to be known from the start.
 HRESULT STDMETHODCALLTYPE MakeVertexShader(ID3D11Device* d, const void* code, SIZE_T size, ID3D11ClassLinkage* l, ID3D11DeviceChild** out) {
     const HRESULT hr = Real<MakeShaderFn>(d, 12)(d, code, size, l, out);
     if (SUCCEEDED(hr) && out) RayTracer::Remember(*out, code, size);
@@ -625,7 +634,7 @@ void HookDevice(ID3D11Device* device) {
     if ((*object)[15] == reinterpret_cast<void*>(&MakePixelShader)) return;
     auto** table = OwnTable(object);
     if (!table) { g.rays = false; return; }
-    if (g.rays || g.options.upscale) table[12] = reinterpret_cast<void*>(&MakeVertexShader);
+    table[12] = reinterpret_cast<void*>(&MakeVertexShader);
     table[15] = reinterpret_cast<void*>(&MakePixelShader);
     InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
 }
@@ -690,7 +699,7 @@ void BeforePresent(IDXGISwapChain* chain) {
         if (at != g.pictureAt && ++g.moved <= 20) Log("the picture is screen draw %u of %u", at, g.screenDraws);
         g.pictureAt = at;
     }
-    g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0; g.surfaces.Begin();
+    g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0; g.surfaces.Begin(); g.flames.Begin();
     ReadProbes(); Keys();
     if (++g.frame % 60 == 1) ReadOptions();
     if (g.frame == 120) Starting(false);

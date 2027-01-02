@@ -8,6 +8,7 @@
 #include <cstring>
 
 #include "rayshaders.h"
+#include "state.h"
 
 namespace offline {
 namespace {
@@ -252,6 +253,25 @@ void RayTracer::Give(UINT at, UINT corners) {
     if (next != free_.begin() && (next - 1)->first + (next - 1)->second == next->first) { (next - 1)->second += next->second; free_.erase(next); }
 }
 
+// The game's vertex shader once more, as one that writes its corners down. Only a few new ones per picture, so the game doesn't stop for them.
+bool RayTracer::Writer(ID3D11Device* device, ID3D11VertexShader* vertex, ComPtr<ID3D11GeometryShader>& writer, UINT& made) {
+    IUnknown* have = nullptr; UINT size = sizeof have;
+    if (SUCCEEDED(vertex->GetPrivateData(kWriter, &size, &have)) && have) { have->QueryInterface(IID_PPV_ARGS(&writer)); have->Release(); }
+    if (writer) return true;
+    size = 0;
+    if (made >= 6 || FAILED(vertex->GetPrivateData(kCode, &size, nullptr)) || !size) return false;
+    std::vector<BYTE> code(size);
+    if (FAILED(vertex->GetPrivateData(kCode, &size, code.data()))) return false;
+    const D3D11_SO_DECLARATION_ENTRY entry{0, "SV_Position", 0, 0, 4, 0}; const UINT row = 16;
+    ++made;
+    if (FAILED(device->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &entry, 1, &row, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &writer))) {
+        vertex->SetPrivateData(kCode, 0, nullptr);                       // never again for this one
+        return false;
+    }
+    vertex->SetPrivateDataInterface(kWriter, writer.Get());
+    return true;
+}
+
 // Runs the game's draw again, but its corners go into a list instead of onto the screen.
 void RayTracer::Capture(const Call& call, ID3D11GeometryShader* writer, UINT fresh, UINT check) {
     ComPtr<ID3D11PixelShader> pixels; context_->PSGetShader(&pixels, nullptr, nullptr);
@@ -312,24 +332,8 @@ void RayTracer::Draw(const Call& call) {
     const bool look = list_ && ((mesh.wanted && !mesh.moving) || (mesh.id + frame_) % 4 == 0) && list_->checks.size() < kChecks;
     const bool take = mesh.moving || (look && mesh.wanted && !mesh.waiting);
     if (!take && !look) return;
-    ComPtr<ID3D11GeometryShader> writer; UINT size = sizeof(void*);
-    {
-        IUnknown* have = nullptr;
-        if (SUCCEEDED(vertex->GetPrivateData(kWriter, &size, &have)) && have) { have->QueryInterface(IID_PPV_ARGS(&writer)); have->Release(); }
-    }
-    if (!writer) {
-        size = 0;
-        if (newWriters_ >= 6 || FAILED(vertex->GetPrivateData(kCode, &size, nullptr)) || !size) return;
-        std::vector<BYTE> code(size);
-        if (FAILED(vertex->GetPrivateData(kCode, &size, code.data()))) return;
-        const D3D11_SO_DECLARATION_ENTRY entry{0, "SV_Position", 0, 0, 4, 0}; const UINT row = 16;
-        ++newWriters_;
-        if (FAILED(device_->CreateGeometryShaderWithStreamOutput(code.data(), code.size(), &entry, 1, &row, 1, D3D11_SO_NO_RASTERIZED_STREAM, nullptr, &writer))) {
-            vertex->SetPrivateData(kCode, 0, nullptr);                   // never again for this one
-            return;
-        }
-        vertex->SetPrivateDataInterface(kWriter, writer.Get());
-    }
+    ComPtr<ID3D11GeometryShader> writer;
+    if (!Writer(device_.Get(), vertex.Get(), writer, newWriters_)) return;
     UINT fresh = kNone, keep = kNone;
     if (take && mesh.moving && freshLow_ + mesh.corners <= std::min(kMovingCorners, freshHigh_)) { fresh = freshLow_; freshLow_ += mesh.corners; }
     if (fresh != kNone) movers_.push_back({Stir(key, ++mesh.copies), fresh, mesh.corners});
@@ -683,15 +687,7 @@ void RayTracer::DrawMoves(ID3D11RenderTargetView* to, ID3D11ShaderResourceView* 
     constexpr float nothing[4]{};
     context_->ClearRenderTargetView(to, nothing);
     if (!ready_ || movers_.empty() || moversBefore_.empty()) return;
-    // Everything the game set up comes back afterwards.
-    ComPtr<ID3D11InputLayout> input; D3D11_PRIMITIVE_TOPOLOGY topology{}; ComPtr<ID3D11VertexShader> vertex; ComPtr<ID3D11PixelShader> pixel; ComPtr<ID3D11GeometryShader> geometry; ComPtr<ID3D11HullShader> hull;
-    ComPtr<ID3D11Buffer> constants; ID3D11ShaderResourceView *vertexViews[2]{}, *pixelView = nullptr; ComPtr<ID3D11RasterizerState> raster; ComPtr<ID3D11DepthStencilState> depth; ComPtr<ID3D11BlendState> blend;
-    ID3D11RenderTargetView* targets[8]{}; ComPtr<ID3D11DepthStencilView> target; D3D11_VIEWPORT views[16]{}; UINT viewCount = 16, reference = 0, mask = 0; float factor[4]{};
-    context_->IAGetInputLayout(&input); context_->IAGetPrimitiveTopology(&topology); context_->VSGetShader(&vertex, nullptr, nullptr); context_->PSGetShader(&pixel, nullptr, nullptr);
-    context_->GSGetShader(&geometry, nullptr, nullptr); context_->HSGetShader(&hull, nullptr, nullptr); context_->VSGetConstantBuffers(0, 1, &constants);
-    context_->VSGetShaderResources(1, 2, vertexViews); context_->PSGetShaderResources(3, 1, &pixelView); context_->RSGetState(&raster); context_->RSGetViewports(&viewCount, views);
-    context_->OMGetDepthStencilState(&depth, &reference); context_->OMGetBlendState(&blend, factor, &mask); context_->OMGetRenderTargets(8, targets, &target);
-
+    const KeptState game(context_);
     ID3D11ShaderResourceView* in[2] = {freshView_.Get(), beforeView_.Get()}; ID3D11Buffer* range = range_.Get();
     context_->OMSetRenderTargets(1, &to, nullptr); context_->OMSetBlendState(nullptr, nullptr, ~0u); context_->OMSetDepthStencilState(noDepth_.Get(), 0);
     context_->RSSetState(bothSides_.Get()); context_->RSSetViewports(1, &view);
@@ -706,14 +702,6 @@ void RayTracer::DrawMoves(ID3D11RenderTargetView* to, ID3D11ShaderResourceView* 
         const UINT values[4] = {m.at, m.count, was->second, 0}; std::memcpy(map.pData, values, sizeof values); context_->Unmap(range_.Get(), 0);
         context_->Draw(m.count, 0);
     }
-
-    context_->OMSetRenderTargets(8, targets, target.Get()); context_->OMSetBlendState(blend.Get(), factor, mask); context_->OMSetDepthStencilState(depth.Get(), reference);
-    context_->RSSetState(raster.Get()); context_->RSSetViewports(viewCount, views); context_->IASetInputLayout(input.Get()); context_->IASetPrimitiveTopology(topology);
-    context_->HSSetShader(hull.Get(), nullptr, 0); context_->GSSetShader(geometry.Get(), nullptr, 0); context_->VSSetShader(vertex.Get(), nullptr, 0); context_->PSSetShader(pixel.Get(), nullptr, 0);
-    context_->VSSetShaderResources(1, 2, vertexViews); context_->PSSetShaderResources(3, 1, &pixelView); ID3D11Buffer* back = constants.Get(); context_->VSSetConstantBuffers(0, 1, &back);
-    for (auto* v : vertexViews) if (v) v->Release();
-    if (pixelView) pixelView->Release();
-    for (auto* t : targets) if (t) t->Release();
 }
 
 std::string RayTracer::Report() const {

@@ -28,7 +28,7 @@ struct Constants {
     UINT cameraAt, scale, lightKnown, moved;
     float shift[2], depthPart[2];
     UINT out[2], upscaled, surfaceKnown;
-    UINT traced, spare[3];
+    UINT traced, flaming, spare[2];
 };
 static_assert(sizeof(Constants) == 176);
 
@@ -175,11 +175,14 @@ bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, 
     if (FAILED(hr)) return Fail("The depth could not be copied", hr);
 
     constexpr auto light = DXGI_FORMAT_R16G16B16A16_FLOAT; constexpr auto color = DXGI_FORMAT_R11G11B10_FLOAT;
-    moves_ = {}; moves_.width = w; moves_.height = h;
-    const CD3D11_TEXTURE2D_DESC moves(light, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
-    hr = device->CreateTexture2D(&moves, nullptr, &moves_.texture);
-    if (SUCCEEDED(hr)) hr = device->CreateShaderResourceView(moves_.texture.Get(), nullptr, &moves_.view);
-    if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(moves_.texture.Get(), nullptr, movesTarget_.ReleaseAndGetAddressOf());
+    const auto drawable = [&](Image& image, ComPtr<ID3D11RenderTargetView>& target, UINT width, UINT height) {
+        image = {}; image.width = width; image.height = height;
+        const CD3D11_TEXTURE2D_DESC one(light, width, height, 1, 1, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+        if (SUCCEEDED(hr)) hr = device->CreateTexture2D(&one, nullptr, &image.texture);
+        if (SUCCEEDED(hr)) hr = device->CreateShaderResourceView(image.texture.Get(), nullptr, &image.view);
+        if (SUCCEEDED(hr)) hr = device->CreateRenderTargetView(image.texture.Get(), nullptr, target.ReleaseAndGetAddressOf());
+    };
+    drawable(moves_, movesTarget_, w, h); drawable(flames_, flamesTarget_, hw, hh);
     if (FAILED(hr)) return Fail("An image could not be created", hr);
     bool ok = Make(device, distance_, w, h, DXGI_FORMAT_R32_FLOAT) && Make(device, halfColor_, hw, hh, color) && Make(device, normal_, hw, hh, light) &&
               Make(device, rays_, hw, hh, light) && Make(device, merged_, hw, hh, light) && Make(device, mirrorRays_, hw, hh, light) && Make(device, cleanMirror_, hw, hh, light) &&
@@ -249,7 +252,7 @@ bool Effects::CopyLight(ID3D11DeviceContext* context, ID3D11Texture2D* light, co
 }
 
 bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
-                     ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer, const Drawing& drawing, const Surfaces::Images* surfaces) {
+                     ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer, const Drawing& drawing, const Surfaces::Images* surfaces, Flames* flames) {
     ComPtr<ID3D11Device> device; context->GetDevice(&device);
     D3D11_TEXTURE2D_DESC pictureDesc{}, depthDesc{}; picture->GetDesc(&pictureDesc); depth->GetDesc(&depthDesc);
     // With ray tracing every pixel gets its own light, not every second one.
@@ -336,6 +339,11 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
                       {shine_.write.Get(), fake_.write.Get()});
     else Run(context, Surface, w, h, {cam, distance_.view.Get(), nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, moves_.view.Get(), n, halfColor_.view.Get()}, {shine_.write.Get(), fake_.write.Get()});
     Run(context, Polish, hw, hh, {cam, z, surfaces ? surfaces->facing : nullptr, n, shine_.view.Get(), fake_.view.Get()}, {polish_.write.Get()});
+    if (flames && known && surfaces) {
+        ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* none[2]{};
+        context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 16, noViews);
+        c.flaming = flames->Mirror(context, cam, fake_.view.Get(), flamesTarget_.Get(), c.depthPart, c.size, scale);
+    }
     auto* polish = polish_.view.Get(); auto* reach = reach_.view.Get();
     auto* rayLight = rays_.view.Get(); auto* rayMirror = mirrorRays_.view.Get();
     if (traced) {
@@ -353,7 +361,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
     }
     c.traced = traced; set();
-    Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), traced ? tracer->Mirror() : nullptr, traced ? tracer->Reach() : nullptr, nullptr, moves_.view.Get(), polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
+    Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), traced ? tracer->Mirror() : nullptr, traced ? tracer->Reach() : nullptr, nullptr, moves_.view.Get(), polish, flames_.view.Get()}, {mirrorRays_.write.Get(), reach_.write.Get()});
     c.level = 0; set();
     Run(context, Settle, hw, hh, {cam, z, n, rayLight, light_[last].view.Get(), halfDistance_[last].view.Get(), age_[last].view.Get(), moves_.view.Get()},
         {light_[now].write.Get(), age_[now].write.Get()});

@@ -13,7 +13,7 @@ cbuffer Settings : register(b0) {
     uint CameraAt; uint Scale; uint LightKnown; uint Moved;     // Scale: the light is worked out for every pixel (1) or every second one (2)
     float2 Shift; float2 DepthPart;                            // DepthPart: how much of the game's depth belongs to the picture
     uint2 Out; uint Upscaled; uint SurfaceKnown;               // Out: the size of the window, when the picture is drawn smaller. SurfaceKnown: the game's materials told what they reflect
-    uint WithRays; uint3 Spare;                                 // WithRays: rays were traced
+    uint WithRays; uint Flaming; uint2 Spare;                   // WithRays: rays were traced. Flaming: there are flames to show in wet ground
 };
 
 struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; float2 shift; float2 unused; };    // shift: the picture is moved by a part of a pixel
@@ -162,8 +162,10 @@ float3 Slope(Camera c, int2 p, int reach) {
     const int2 l = max(p - int2(reach, 0), 0), r = min(p + int2(reach, 0), int2(Size) - 1);
     const int2 t = max(p - int2(0, reach), 0), b = min(p + int2(0, reach), int2(Size) - 1);
     const float zl = Z[l], zr = Z[r], zt = Z[t], zb = Z[b];
-    const float3 x = abs(zl - z) < abs(zr - z) ? here - Place(c, (l + 0.5) / Size, zl) : Place(c, (r + 0.5) / Size, zr) - here;
-    const float3 y = abs(zt - z) < abs(zb - z) ? here - Place(c, (t + 0.5) / Size, zt) : Place(c, (b + 0.5) / Size, zb) - here;
+    // at the edge of the picture there is only one side
+    const bool left = r.x == p.x || (l.x != p.x && abs(zl - z) < abs(zr - z)), top = b.y == p.y || (t.y != p.y && abs(zt - z) < abs(zb - z));
+    const float3 x = left ? here - Place(c, (l + 0.5) / Size, zl) : Place(c, (r + 0.5) / Size, zr) - here;
+    const float3 y = top ? here - Place(c, (t + 0.5) / Size, zt) : Place(c, (b + 0.5) / Size, zb) - here;
     float3 n = cross(x, y);
     const float len = length(n);
     n = len > 1e-12 ? n / len : -normalize(here);
@@ -396,6 +398,20 @@ RWTexture2D<float> ReachOut : register(u1);          // how far away the reflect
 Texture2D<float4> RayMirror : register(t4);          // cars and the ball in wet ground, when rays looked for them
 Texture2D<float> RayReach : register(t5);
 
+Texture2D<float4> Flames : register(t9);             // rgb: flames and the like, upside down on wet ground. a: how far away they are
+
+// The light of flames where a bent ray ends, and how far away they are. Right at the ground they are sharp, higher up blurry and stretched.
+float4 Burning(Camera c, uint2 id, float3 here, float3 look, float3 flat, float3 dir) {
+    static const int2 around[5] = {{0, 0}, {0, 9}, {0, -9}, {7, 0}, {-7, 0}};
+    float reach = 0.0;
+    for (uint i = 0; i < 5; ++i) reach = max(reach, Flames[clamp(int2(id) + around[i], 0, int2(Half) - 1)].a);
+    if (reach <= 0.0) return 0.0;
+    float3 straight = here + reflect(look, flat) * reach, bent = here + dir * reach;
+    straight.z = 2.0 * here.z - straight.z; bent.z = 2.0 * here.z - bent.z;
+    const float2 uv = (id + 0.5) / Half + Project(c, bent).xy - Project(c, straight).xy;
+    return Flames.SampleLevel(Linear, uv, 0) * float4(0.45, 0.45, 0.45, 1);     // dimmer than the flames themselves, so their shape stays visible
+}
+
 [numthreads(8, 8, 1)]
 void Reflect(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0];
@@ -406,7 +422,6 @@ void Reflect(uint2 id : SV_DispatchThreadID) {
     const float3 here = Place(c, (id * Scale + 0.5) / Size, z), look = normalize(here), flat = N[id].xyz;
     const float2 e = Noise2(id, Frame % 64); const bool water = n.w >= 1.0;
     const float r = (n.w - (water ? 1.0 : 0.0)) * sqrt(e.x), a = e.y * 2.0 * Pi;
-    if (WithRays && water && RayMirror[id].a > 0.0) { LightOut[id] = RayMirror[id]; ReachOut[id] = RayReach[id]; return; }
     float3 dir = reflect(look, n.xyz);
     if (water) dir = reflect(look, normalize(n.xyz + float3(cos(a), sin(a), 0) * r));      // wet ground stretches what it shows
     else {
@@ -415,6 +430,13 @@ void Reflect(uint2 id : SV_DispatchThreadID) {
     }
     const float under = dot(dir, flat);
     if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
+    float4 fire = 0.0;
+    if (Flaming && water) { fire = Burning(c, id, here, look, flat, dir); LightOut[id] = float4(fire.rgb, 0); ReachOut[id] = fire.a; }
+    if (WithRays && water && RayMirror[id].a > 0.0) {
+        // not what burns behind the car
+        LightOut[id] = RayMirror[id] + float4(fire.rgb * saturate((RayReach[id] + 60.0 - fire.a) / 60.0), 0); ReachOut[id] = RayReach[id];
+        return;
+    }
     const float toward = saturate(-dot(dir, look));                  // rays that come back at the camera show nothing
     const float3 hit = March(c, here + flat * (0.003 * z + 0.5), dir, clamp(z * 4.0, water ? 7000.0 : 1500.0, 14000.0), Steps * 3, Noise(id, Frame), water ? 2.0 : 1.7, water ? 150.0 : 20.0);     // a car is thick, its reflection must not show what is behind it
     if (hit.x < 0.0) return;
@@ -430,7 +452,7 @@ void Reflect(uint2 id : SV_DispatchThreadID) {
         const float close = mover ? 1.0 : 1.0 - smoothstep(150.0, 700.0, hit.z);
         cover = sure * close; sure *= lerp(0.9 * smoothstep(0.1, 0.7, Luma(got)), 1.0, close);
     }
-    LightOut[id] = float4(got * sure, cover); ReachOut[id] = hit.z;
+    LightOut[id] = float4(max(got * sure, fire.rgb), cover); ReachOut[id] = hit.z;       // not added: the picture can show the same flames
 }
 
 // ---------------------------------------------------------------- calm the noise

@@ -50,3 +50,35 @@ float4 MovePs(Move m) : SV_Target {
     if (abs(m.now.w - z) > 0.01 * z + 2.0 || m.was.w < 1.0) discard;          // something else is in front of it
     return float4(m.was.xy / m.was.w * float2(0.5, -0.5) + 0.5, m.was.w, 1);
 }
+
+// Flames and other see-through things in wet ground (see flames.h). Every triangle is flipped below the ground, and shows the light
+// that was there in the picture.
+struct Flame { float4 at : SV_Position; float4 now : NOW; float4 place : PLACE; nointerpolation float eye : EYE; };
+Flame FlameVs(uint id : SV_VertexID) {
+    Flame o = (Flame)0;
+    const Camera c = Cam[0];
+    const uint first = id / 3 * 3;
+    float3 corner[3];
+    [unroll] for (uint i = 0; i < 3; ++i) corner[i] = InArena(OnScreen[first + i]);
+    const float longest = max(distance(corner[0], corner[1]), max(distance(corner[1], corner[2]), distance(corner[2], corner[0])));
+    const float low = min(corner[0].z, min(corner[1].z, corner[2].z)), high = max(corner[0].z, max(corner[1].z, corner[2].z));
+    if (longest > 700.0 || high < 0.0 || low > 3000.0) return o;          // no fog, no light beams and no walls
+    const float3 here = corner[id - first], down = float3(here.xy, -here.z) - c.position;
+    const float w = dot(c.forward, down);
+    o.at = float4(dot(c.right, down) / c.tanX + c.shift.x * w, dot(c.up, down) / c.tanY + c.shift.y * w, w * 0.5, w);
+    o.now = OnScreen[id]; o.now.xy += c.shift * o.now.w;
+    o.place = float4(down, here.z); o.eye = c.position.z;
+    return o;
+}
+
+cbuffer Mirrored : register(b0) { float2 FlamePart; uint2 FlameSize; uint FlameScale; uint3 FlameUnused; };
+Texture2D<float4> Wet : register(t0);
+Texture2D<float4> Light : register(t1);
+float4 FlamePs(Flame f) : SV_Target {
+    const float2 from = f.now.xy / f.now.w * float2(0.5, -0.5) + 0.5;
+    if (f.place.w < 0.0 || f.now.w < 1.0 || any(from != saturate(from)) || Wet[min(uint2(f.at.xy) * FlameScale, FlameSize - 1)].a < 0.5) discard;
+    // what lies on the ground, like the ring under the ball, is seen directly
+    const float3 light = Light[uint2(min(from * FlamePart, FlamePart - 1.0))].rgb * smoothstep(2.0, 10.0, f.place.w);
+    if (max(light.r, max(light.g, light.b)) < 0.01) discard;
+    return float4(min(light, 12.0), length(f.place.xyz) * f.place.w / max(f.place.w + f.eye, 1.0));
+}

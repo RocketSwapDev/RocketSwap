@@ -30,6 +30,8 @@ public:
 
     // Keeps the code of the game's vertex shaders when it creates them.
     static void Remember(ID3D11DeviceChild* shader, const void* code, SIZE_T size);
+    // The shader that writes down where the corners of such a shader are. made: how many were new in this picture.
+    static bool Writer(ID3D11Device* device, ID3D11VertexShader* vertex, ComPtr<ID3D11GeometryShader>& writer, UINT& made);
     // Whether this graphics card can do it. The reason is for the log and the player.
     static bool Supported(IDXGIAdapter* adapter, std::string& why);
 

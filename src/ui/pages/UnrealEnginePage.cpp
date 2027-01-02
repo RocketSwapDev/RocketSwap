@@ -56,7 +56,7 @@ constexpr Engine kEngines[] = {
       "FSR 3 upscaling is optional.",
       "Nothing.",
       "Bounced light: green grass colors the bottom of a car. Contact shadows: soft shade under cars and in corners. "
-      "Reflections: only on things that are shiny in the game, like cars, the ball and glass. Wet and smooth floors show cars, the ball and bright signs, "
+      "Reflections: only on things that are shiny in the game, like cars, the ball and glass. Wet and smooth floors show cars, the ball, boost flames and bright signs, "
       "soft and blurry like real water. Light beams: dust under the lamps.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It only knows what's on your screen. Things behind you, or hidden behind a car, can't show up in reflections or give off light. "
@@ -69,7 +69,7 @@ constexpr Engine kEngines[] = {
       "The last frames are mixed in, so the light comes out smooth. FSR 3 upscaling is optional.",
       "Bounced light, also from things outside the picture, like the wall behind you. Soft contact shadows under cars, under the ball and in corners. "
       "Cars and the ball in puddles, soft and blurry like real water.",
-      "All other reflections: on cars, the ball, glass and metal, and bright signs on wet and smooth floors. Light beams under the lamps.",
+      "All other reflections: on cars, the ball, glass and metal, and boost flames and bright signs on wet and smooth floors. Light beams under the lamps.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It's not full path tracing, and sun shadows stay the game's own. Most reflections only show what's on your screen. "
       "Light from outside the picture uses the colors things had when you last saw them.",

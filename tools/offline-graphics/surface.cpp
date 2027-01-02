@@ -134,7 +134,7 @@ void Surfaces::Leave(ID3D11DeviceContext* context) {
 }
 
 void Surfaces::Before(ID3D11DeviceContext* context) {
-    again_ = cover_ = false;
+    again_ = cover_ = glows_ = false;
     if (broken_) return;
     ComPtr<ID3D11PixelShader> pixel; context->PSGetShader(&pixel, nullptr, nullptr);
     if (pixel.Get() != pixel_ || !pixel) {
@@ -146,6 +146,7 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
     else if (blend.Get() != blend_) {
         D3D11_BLEND_DESC d{}; blend->GetDesc(&d); const auto& first = d.RenderTarget[0];
         mix_ = first.BlendEnable ? Mix::Blended : first.RenderTargetWriteMask & 7 ? Mix::Solid : Mix::Nothing;
+        adds_ = first.DestBlend == D3D11_BLEND_ONE;
         bare_ = d.IndependentBlendEnable && !(d.RenderTarget[2].RenderTargetWriteMask & 7);      // what it writes besides the color gets lost
         for (int i = 0; i < 3; ++i) loses_[i] = d.IndependentBlendEnable && !(d.RenderTarget[i + 1].RenderTargetWriteMask & 7);
     }
@@ -158,6 +159,7 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
     }
     depthState_ = depth.Get();
 
+    glows_ = mix_ == Mix::Blended && deep_ && !writes_ && order_ != 2;      // equal: more light on what is there already
     if (mix_ != Mix::Solid || !deep_ || kind_.images < 3) {
         if (mix_ == Mix::Blended && changed_ && copies_ < kMostCopies) Copy(context);
         Untie(context);

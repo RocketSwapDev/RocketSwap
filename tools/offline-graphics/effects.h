@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string>
 
+#include "flames.h"
 #include "fsr.h"
 #include "raytrace.h"
 #include "surface.h"
@@ -46,7 +47,7 @@ class Effects {
 public:
     // sceneLight: the game's light values from before its film look, or null when it isn't known.
     bool Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
-                ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr, const Drawing& drawing = {}, const Surfaces::Images* surfaces = nullptr);
+                ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr, const Drawing& drawing = {}, const Surfaces::Images* surfaces = nullptr, Flames* flames = nullptr);
     void Forget() { reset_ = true; }
     const std::string& Error() const { return error_; }
     const std::string& FsrError() const { return fsr_.Error(); }    // empty while FSR 3 works
@@ -85,8 +86,8 @@ private:
     Fsr fsr_; Image motion_; bool noFsr_ = false;
     ComPtr<ID3D11Texture2D> window_; Image big_[2]; D3D11_TEXTURE2D_DESC windowDesc_{}; bool bigReset_ = true;
     ComPtr<ID3D11Buffer> cameraBuffer_;
-    ComPtr<ID3D11RenderTargetView> movesTarget_;
-    Image moves_, distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, merged_, light_[2], mirror_[2], age_[2], mirrorAge_[2], shine_, fake_, polish_, reach_;
+    ComPtr<ID3D11RenderTargetView> movesTarget_, flamesTarget_;
+    Image moves_, flames_, distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, merged_, light_[2], mirror_[2], age_[2], mirrorAge_[2], shine_, fake_, polish_, reach_;
     Image clean_[2], cleanMirror_, memory_[2], glowDown_[6], glowUp_[6], averageDown_[5], average_, beams_, small_;
     List cameras_[2], mood_[2], match_[2];
     UINT scale_ = 0;

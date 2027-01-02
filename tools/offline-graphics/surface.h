@@ -28,10 +28,12 @@ public:
     static void Remember(ID3D11DeviceChild* shader, const void* code, SIZE_T size);
 
     void Begin() { used_ = false; pixel_ = nullptr; blend_ = nullptr; depthState_ = nullptr; copies_ = 0; drawn_ = lost_[0] = lost_[1] = lost_[2] = 0; }     // a new picture
-    void Targets() { tied_ = false; again_ = false; scene_.Reset(); depth_.Reset(); }                           // the game draws into something else now
+    void Targets() { tied_ = again_ = glows_ = false; scene_.Reset(); depth_.Reset(); }                           // the game draws into something else now
     void Leave(ID3D11DeviceContext* context);                           // the same, while the picture is still being drawn
     void Before(ID3D11DeviceContext* context);                          // before every draw of the scene
     bool Again() const { return again_; }
+    bool Glows() { const bool is = glows_; glows_ = false; return is; } // whether the draw was something see-through, like flames (see flames.h)
+    bool Adds() const { return adds_; }                                 // and whether it only adds light
     void After(ID3D11DeviceContext* context, const RayTracer::Call& call);
     void Untie(ID3D11DeviceContext* context);
     bool Finish(ID3D11DeviceContext* context, UINT width, UINT height, Images& images);      // false: nothing is known about this picture
@@ -49,7 +51,7 @@ private:
     void Copy(ID3D11DeviceContext* context);
 
     std::string error_;
-    bool tied_ = false, again_ = false, used_ = false, changed_ = false, broken_ = false;
+    bool tied_ = false, again_ = false, glows_ = false, adds_ = false, used_ = false, changed_ = false, broken_ = false;
     enum class Mix : uint8_t { Nothing, Solid, Blended } mix_ = Mix::Solid;     // how the game mixes the draw with what is there
     Kind kind_; UINT copies_ = 0, counting_ = 0, order_ = 0; bool deep_ = false, writes_ = false, bare_ = false, cover_ = false;
     UINT drawn_ = 0, lost_[3]{}; bool loses_[3]{};                      // for captures: in how many draws the game's blending keeps our images empty
