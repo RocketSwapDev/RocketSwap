@@ -18,6 +18,7 @@ using Microsoft::WRL::ComPtr;
 struct Options {
     bool enabled = true;
     int upscale = 0;  // 1: the game draws smaller and the picture is upscaled, 2: with FSR 3. How much smaller is the game's own setting.
+    int key = VK_F10;  // compares with and without the effects, and saves a capture together with Ctrl
     int quality = 1;  // 0 Balanced, 1 High, 2 Ultra, 3 Ray Tracing, 4 Ray Tracing Max
     float light = 1.0f, shade = 1.0f, reflections = 1.0f, haze = 1.0f, beams = 1.0f, glow = 1.0f;
     float grade = 1.0f, sharpness = 0.5f, saturation = 1.18f, contrast = 1.25f, exposure = 1.0f;

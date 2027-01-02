@@ -8,9 +8,11 @@
 
 #include "backend/EpicAntiCheat.h"
 #include "backend/OfflineGraphics.h"
+#include "backend/QuickChat.h"
 #include "ui/components/Button.h"
 #include "ui/components/Dropdown.h"
 #include "ui/components/GraphicsPanel.h"
+#include "ui/components/KeyButton.h"
 #include "ui/components/Panel.h"
 #include "ui/components/StatusBadge.h"
 #include "ui/components/Tabs.h"
@@ -450,17 +452,18 @@ void UnrealEnginePage::DrawRays(ImRect& area) {
     SkipTop(area, m.x3l);
 
     Heading(area, "Keys in the game", nullptr);
-    static constexpr const char* keys[] = {"F10", "Ctrl + F10"};
+    const auto capture = [&] { return "Ctrl + " + backend::quickchat::KeyName(settings_.compareKey); };
+    const float keyWidth = KeyButtonWidth(settings_.compareKey);
     Rows help(area, {
-        {"Compare", "Turns the new light off and on again."},
-        {"Something looks wrong", "Saves a capture you can send us."},
-    }, 90.0f * theme::Active().scale());
-    for (const char* key : keys) {
-        const ImVec2 size(draw::TextSize(type::Role::BodyStrong, key).x + m.xl, m.controlSm);
-        const ImRect cap = help.Next(size);
-        draw::Panel(ImGui::GetWindowDrawList(), cap, theme::C().surfaceRaised, theme::C().border, m.radiusSm);
-        draw::TextIn(ImGui::GetWindowDrawList(), type::Role::BodyStrong, cap, theme::C().textPrimary, key, draw::Align::Center);
-    }
+        {"Compare", "Turns the new light off and on again. Click the key to pick another one."},
+        {"Something looks wrong", "Saves a capture you can send us. It's always Ctrl and the key above."},
+    }, std::max(keyWidth, draw::TextSize(type::Role::BodyStrong, capture().c_str()).x + m.xl));
+    if (KeyButton("##compareKey", help.Next({keyWidth, KeyButtonHeight()}), settings_.compareKey) && Save(before))
+        backend::ChangeCompareKey(settings_.compareKey);
+    const std::string key = capture();
+    const ImRect cap = help.Next({draw::TextSize(type::Role::BodyStrong, key.c_str()).x + m.xl, m.controlSm});
+    draw::Panel(ImGui::GetWindowDrawList(), cap, theme::C().surfaceRaised, theme::C().border, m.radiusSm);
+    draw::TextIn(ImGui::GetWindowDrawList(), type::Role::BodyStrong, cap, theme::C().textPrimary, key.c_str(), draw::Align::Center);
 }
 
 void UnrealEnginePage::DrawUpscaling(ImRect& area) {

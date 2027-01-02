@@ -23,6 +23,7 @@ struct EngineStyleSettings {
     int upscale = 0;             // 0 off, 1 Native, 2 Ultra Quality, 3 Quality, 4 Balanced, 5 Performance
     int upscaler = 0;            // 0 FSR 3, 1 RocketSwap's own
     bool epicAuto = true;        // RocketSwap switches the anti-cheat off and on in Epic (EpicAntiCheat.h)
+    int compareKey = 0x79;       // F10: the new light off and on in the game, with Ctrl it saves a capture
     bool Offline() const { return enabled && offline; }
     bool RayTracing() const { return Offline() && rays; }
     const char* Name() const { return RayTracing() ? "UE3 Ray Tracing" : Offline() ? "UE3 Ray Marched" : enabled ? "UE3 Style" : "Unreal Engine 3"; }

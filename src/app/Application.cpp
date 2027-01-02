@@ -304,15 +304,16 @@ void ReportOfflineGraphics() {
     const auto now = backend::OfflineGraphicsState();
     if (now == last) return;
     last = now;
-    const std::string name = backend::LoadEngineStyle().rays ? "UE3 Ray Tracing" : "UE3 Ray Marched";
+    const auto style = backend::LoadEngineStyle();
+    const std::string name = style.rays ? "UE3 Ray Tracing" : "UE3 Ray Marched", key = backend::quickchat::KeyName(style.compareKey);
     const auto warn = [&](const std::string& text) {
         ui::LogWarning(name.c_str(), text);
         ui::PushToast(ui::ToastTone::Warning, name + " is not on", text);
     };
     switch (now) {
         case offline::State::Running:
-            ui::LogInfo(name.c_str(), "The game uses RocketSwap's lighting. F10 turns it on and off.");
-            ui::PushToast(ui::ToastTone::Success, name + " is on", "Press F10 in the game to compare. Online matches don't work in this mode.");
+            ui::LogInfo(name.c_str(), "The game uses RocketSwap's lighting. " + key + " turns it on and off.");
+            ui::PushToast(ui::ToastTone::Success, name + " is on", "Press " + key + " in the game to compare. Online matches don't work in this mode.");
             break;
         case offline::State::Stopped:
             warn("Rocket League closed while it was starting with " + name + ". Try again or pick another engine. If it happens again, send us "

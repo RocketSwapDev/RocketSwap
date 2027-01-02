@@ -69,6 +69,7 @@ EngineStyleSettings LoadEngineStyle() {
         settings.upscale = std::clamp(value.value("upscalingMode", 0), 0, 5);
         settings.upscaler = std::clamp(value.value("upscaler", 0), 0, 1);
         settings.epicAuto = value.value("epicAuto", true);
+        if (const int key = value.value("compareKey", settings.compareKey); key > 0 && key < 255) settings.compareKey = key;
     } catch (...) {}
     return settings;
 }
@@ -80,7 +81,7 @@ bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error) tr
                 {"grassHeight", settings.height}, {"askGraphics", settings.askGraphics},
                 {"offline", settings.offline}, {"offlineQuality", settings.offlineQuality},
                 {"rayTracing", settings.rays}, {"rayTracingQuality", settings.rayQuality}, {"upscalingMode", settings.upscale},
-                {"upscaler", settings.upscaler}, {"epicAuto", settings.epicAuto}}.dump(2);
+                {"upscaler", settings.upscaler}, {"epicAuto", settings.epicAuto}, {"compareKey", settings.compareKey}}.dump(2);
     out.close();
     if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "UE3 Style settings could not be saved."; return false;

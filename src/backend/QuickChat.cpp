@@ -257,6 +257,13 @@ std::pair<bool, std::string> Save(const Config &c) {
 std::string KeyName(int key) {
     if (!key)
         return "Set key";
+    // Windows has no name for these, or the name of another key.
+    if (key == VK_PAUSE)
+        return "Pause";
+    if (key == VK_SNAPSHOT)
+        return "Print Screen";
+    if (key >= VK_F13 && key <= VK_F24)
+        return "F" + std::to_string(key - VK_F1 + 1);
     UINT vsc = MapVirtualKeyW((UINT)key, MAPVK_VK_TO_VSC_EX);
     LONG lparam = static_cast<LONG>((vsc & 0xFF) << 16);
     if (IsExtendedKey(key, vsc))

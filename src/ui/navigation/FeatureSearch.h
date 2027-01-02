@@ -79,6 +79,7 @@ inline std::vector<Feature> FindFeatures(const std::string& query) {
         {UnrealEngine, "Tall 3D grass", "ue6 ue3 style grass height short medium", 1},
         {UnrealEngine, "Film colors", "ue6 ue3 style contrast color grading shadows", 1},
         {UnrealEngine, "Ray tracing quality", "ue6 ue3 lighting quality high max ultra light rays epic anti-cheat f10", 2},
+        {UnrealEngine, "Compare key", "ue6 ue3 f10 hotkey keybind shortcut ray marched ray tracing off on capture", 2},
         {UnrealEngine, "Upscaling", "dlss fsr 3 fsr3 amd fps native ultra quality balanced performance render scale super resolution anti-aliasing ue3 ray marched ray tracing", 3},
         {UnrealEngine, "Max graphics", "ultra quality detail mode shadows bloom", 4},
         {UnrealEngine, "How each look works", "ue6 ue3 compare difference ray marched ray traced limits fps cost", 5},

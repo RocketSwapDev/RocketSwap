@@ -185,6 +185,7 @@ void ReadOptions() {
         const auto cut = line.find('=');
         if (cut == std::string::npos) continue;
         const std::string name = line.substr(0, cut); const float value = strtof(line.c_str() + cut + 1, nullptr);
+        if (name == "key" && value >= 1.0f && value < 255.0f) read.key = static_cast<int>(value);
         if (!(value >= 0.0f && value <= 4.0f)) continue;
         if (name == "enabled") read.enabled = value != 0.0f; else if (name == "quality") read.quality = static_cast<int>(value);
         else if (name == "upscale") read.upscale = static_cast<int>(value);
@@ -654,10 +655,10 @@ bool HookContext(ID3D11DeviceContext* context) {
 
 void Keys() {
     DWORD process = 0; GetWindowThreadProcessId(GetForegroundWindow(), &process);
-    const bool down = process == GetCurrentProcessId() && (GetAsyncKeyState(VK_F10) & 0x8000);
+    const bool down = process == GetCurrentProcessId() && (GetAsyncKeyState(g.options.key) & 0x8000);
     if (down && !g.keyDown) {
         if (GetAsyncKeyState(VK_CONTROL) & 0x8000) g.capture = true;
-        else { g.compare = !g.compare; g.effects.Forget(); Log("effects %s with F10", g.compare ? "off" : "on"); }
+        else { g.compare = !g.compare; g.effects.Forget(); Log("effects %s with the compare key", g.compare ? "off" : "on"); }
     }
     g.keyDown = down;
 }

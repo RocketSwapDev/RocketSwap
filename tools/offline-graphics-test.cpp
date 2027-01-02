@@ -93,8 +93,17 @@ static void Sessions() {
     fs::remove_all(folder);
 }
 
+static void Keys() {
+    using rs::offline::WithKey;
+    Check(WithKey("enabled=1\nquality=4\nupscale=0\nkey=121\n", 67) == "enabled=1\nquality=4\nupscale=0\nkey=67\n", "the compare key changes");
+    Check(WithKey("enabled=1\nquality=4", 67) == "enabled=1\nquality=4\nkey=67\n", "settings without a key get one");
+    Check(WithKey("key=121\r\nglow=0.5\r\n", 120) == "glow=0.5\r\nkey=120\n", "other values stay");
+    Check(WithKey("", 120) == "key=120\n", "empty settings too");
+}
+
 int main() {
     Camera();
+    Keys();
     Sessions();
     std::puts("UE3 Ray Marched contracts passed");
     return 0;

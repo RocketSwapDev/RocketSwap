@@ -53,7 +53,8 @@ bool WriteSettings(const EngineStyleSettings& settings) {
     std::error_code ec; std::filesystem::create_directories(folder, ec);
     std::filesystem::remove(folder / L"starting", ec);
     std::ofstream out(folder / L"settings.ini", std::ios::trunc);
-    out << "enabled=1\nquality=" << (settings.rays ? 3 + settings.rayQuality : settings.offlineQuality) << "\nupscale=" << (!settings.upscale ? 0 : settings.upscaler ? 1 : 2) << '\n';
+    out << "enabled=1\nquality=" << (settings.rays ? 3 + settings.rayQuality : settings.offlineQuality) << "\nupscale=" << (!settings.upscale ? 0 : settings.upscaler ? 1 : 2)
+        << "\nkey=" << settings.compareKey << '\n';
     out.close();
     return !!out;
 }
@@ -71,6 +72,23 @@ bool WriteLayer(const std::filesystem::path& file) {
 }  // namespace
 
 offline::State OfflineGraphicsState() { return state.load(); }
+
+void ChangeCompareKey(int key) {
+    const auto folder = Notes(), path = folder / L"settings.ini", temp = folder / L"settings.tmp";
+    std::ifstream in(path, std::ios::binary);
+    if (folder.empty() || !in) return;
+    const std::string before{std::istreambuf_iterator<char>(in), {}};
+    in.close();
+    std::ofstream out(temp, std::ios::binary | std::ios::trunc);
+    out << offline::WithKey(before, key);
+    out.close();
+    // The game may be reading it at this moment.
+    for (int attempt = 0; out && attempt < 5; ++attempt) {
+        if (MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) return;
+        Sleep(10);
+    }
+    std::error_code ec; std::filesystem::remove(temp, ec);
+}
 
 bool RayTracingSupported() {
     using Microsoft::WRL::ComPtr;

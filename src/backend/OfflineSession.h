@@ -36,6 +36,17 @@ inline bool Ours(const fs::path& file) {
     return bytes.find(kMark) != std::string::npos;
 }
 
+// The layer's settings with another compare key. Everything else in it stays.
+inline std::string WithKey(const std::string& settings, int key) {
+    std::string result;
+    for (size_t from = 0; from < settings.size();) {
+        const size_t end = std::min(settings.find('\n', from), settings.size());
+        if (settings.compare(from, 4, "key=") != 0) result.append(settings, from, end - from) += '\n';
+        from = end + 1;
+    }
+    return result + "key=" + std::to_string(key) + '\n';
+}
+
 // Takes the layer out of the game folder. False when something of ours is still there as d3d11.dll.
 inline bool Remove(const fs::path& folder) {
     std::error_code ec;
