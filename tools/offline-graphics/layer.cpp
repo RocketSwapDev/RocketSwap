@@ -30,6 +30,28 @@ HMODULE System() {
     return module;
 }
 
+// Windows' own function, read from the file's export list. GetProcAddress can't be used for this: overlays
+// like Epic's answer it with their function, which calls this file again and never ends.
+FARPROC Real(const char* name) {
+    const auto module = System();
+    const auto base = reinterpret_cast<const BYTE*>(module);
+    if (!base) return nullptr;
+    const auto& headers = *reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto& list = headers.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    const auto& exports = *reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base + list.VirtualAddress);
+    const auto names = reinterpret_cast<const DWORD*>(base + exports.AddressOfNames);
+    const auto places = reinterpret_cast<const WORD*>(base + exports.AddressOfNameOrdinals);
+    const auto code = reinterpret_cast<const DWORD*>(base + exports.AddressOfFunctions);
+    for (DWORD i = 0; i < exports.NumberOfNames; ++i) {
+        if (std::strcmp(reinterpret_cast<const char*>(base + names[i]), name) != 0) continue;
+        const DWORD at = code[places[i]];
+        // an address inside the list is only a note that another file has the function
+        if (at >= list.VirtualAddress && at < list.VirtualAddress + list.Size) return GetProcAddress(module, name);
+        return reinterpret_cast<FARPROC>(const_cast<BYTE*>(base) + at);
+    }
+    return nullptr;
+}
+
 fs::path Folder() {
     wchar_t local[32768]{};
     if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768)) return {};
@@ -81,6 +103,13 @@ void Log(const char* format, ...) {
     fputc('\n', file); fflush(file);
 }
 
+// A note that the game is starting with the effects. It only stays when the game closes before its
+// first pictures, and then RocketSwap tells the player.
+void Starting(bool now) {
+    std::error_code ec; const auto note = Folder() / L"starting";
+    if (now) std::ofstream(note) << "1"; else fs::remove(note, ec);
+}
+
 struct DepthUse { ID3D11Resource* resource; D3D11_TEXTURE2D_DESC desc; UINT draws; UINT most; };
 struct Probe { ComPtr<ID3D11Buffer> staging; UINT slot = 0, size = 0, draw = 0; bool waiting = false; };
 
@@ -117,12 +146,11 @@ using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UI
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
 using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
-PresentFn realPresent; Present1Fn realPresent1; ResizeFn realResize;
 
 // Windows keeps changing the draw functions in the context's own table. The context gets a table of
 // ours instead, and every call looks up what Windows uses at that moment. Slot -1 points to its table.
-template <class T> T Real(ID3D11DeviceContext* context, int slot) {
-    return reinterpret_cast<T>(static_cast<void**>((*reinterpret_cast<void***>(context))[-1])[slot]);
+template <class T> T Real(void* object, int slot) {
+    return reinterpret_cast<T>(static_cast<void**>((*static_cast<void***>(object))[-1])[slot]);
 }
 
 void Trace(const char* format, ...) {
@@ -338,11 +366,32 @@ void BeforeDraw(UINT count) {
 
 bool Mine(ID3D11DeviceContext* context) { return context == g.context && !g.inside; }
 
+void HookWindow(IDXGISwapChain* chain);
+
+// Looks whether the game draws into a window, which also tells its device from those of overlays.
+void FindWindowOf(ID3D11DeviceContext* context, UINT count, ID3D11RenderTargetView* const* views) {
+    if (g.inside || !count || count > 8 || !views || !views[0]) return;
+    ComPtr<ID3D11Resource> target; views[0]->GetResource(&target);
+    if (context == g.context && target.Get() == g.screen) return;
+    ComPtr<IDXGIObject> object; ComPtr<IDXGISwapChain> chain;
+    if (FAILED(target.As(&object)) || FAILED(object->GetParent(IID_PPV_ARGS(&chain)))) return;
+    ComPtr<ID3D11Texture2D> texture; D3D11_TEXTURE2D_DESC size{};
+    if (FAILED(target.As(&texture))) return;
+    texture->GetDesc(&size);
+    if (size.Width < 320 || size.Height < 200) return;
+    HookWindow(chain.Get());
+    if (context == g.context) return;
+    if (g.context) Log("the game draws with another device now");
+    g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0; g.depths.clear();
+    g.saved.Reset(); g.cameraNow.Reset(); g.cameraFresh = false; for (auto& probe : g.probes) probe = {};   // they belong to the other device
+    g.effects.Forget();
+}
+
 void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
-    Real<SetTargetsFn>(c, 33)(c, n, v, d); if (Mine(c)) Targets(n, v, d);
+    Real<SetTargetsFn>(c, 33)(c, n, v, d); FindWindowOf(c, n, v); if (Mine(c)) Targets(n, v, d);
 }
 void STDMETHODCALLTYPE SetTargetsWrites(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d, UINT s, UINT k, ID3D11UnorderedAccessView* const* w, const UINT* i) {
-    Real<SetTargetsWritesFn>(c, 34)(c, n, v, d, s, k, w, i); if (Mine(c) && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) Targets(n, v, d);
+    Real<SetTargetsWritesFn>(c, 34)(c, n, v, d, s, k, w, i); if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) FindWindowOf(c, n, v); if (Mine(c) && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) Targets(n, v, d);
 }
 void STDMETHODCALLTYPE ClearDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView* d, UINT flags, FLOAT depth, UINT8 stencil) {
     if (Mine(c) && d && (flags & D3D11_CLEAR_DEPTH)) {
@@ -368,16 +417,6 @@ void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b
 void STDMETHODCALLTYPE DrawInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, UINT f) { if (Mine(c)) BeforeDraw(n); Real<DrawInstancedFn>(c, 21)(c, n, i, s, f); }
 void STDMETHODCALLTYPE DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, INT b, UINT f) { if (Mine(c)) BeforeDraw(n); Real<DrawIndexedInstancedFn>(c, 20)(c, n, i, s, b, f); }
 
-template <class T> void Patch(void* object, int index, T replacement, T& original) {
-    void** slot = *static_cast<void***>(object) + index;
-    if (*slot == reinterpret_cast<void*>(replacement)) return;
-    DWORD protection = 0;
-    if (!VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &protection)) return;
-    original = reinterpret_cast<T>(*slot);
-    InterlockedExchangePointer(slot, reinterpret_cast<void*>(replacement));
-    VirtualProtect(slot, sizeof(void*), protection, &protection);
-}
-
 // Small jumps to the same slot of the real table, for everything that is not watched.
 constexpr int slots = 256;
 BYTE* Jumps() {
@@ -398,16 +437,22 @@ BYTE* Jumps() {
     return jumps;
 }
 
-bool HookContext(ID3D11DeviceContext* context) {
+// Gives one object a table of ours. Only that object changes, so overlays that look up Windows' functions
+// never meet ours. The table stays for as long as the game runs, an object can outlive its owner.
+void** OwnTable(void* object) {
     BYTE* jumps = Jumps();
-    if (!jumps) return false;
+    auto** table = jumps ? static_cast<void**>(HeapAlloc(GetProcessHeap(), 0, (slots + 1) * sizeof(void*))) : nullptr;
+    if (!table) return nullptr;
+    *table++ = *static_cast<void***>(object);
+    for (int i = 0; i < slots; ++i) table[i] = jumps + i * 16;
+    return table;
+}
+
+bool HookContext(ID3D11DeviceContext* context) {
     void*** object = reinterpret_cast<void***>(context);
     if ((*object)[13] == reinterpret_cast<void*>(&Draw)) return true;
-    // Stays for as long as the game runs, a context can outlive its device.
-    auto** table = static_cast<void**>(HeapAlloc(GetProcessHeap(), 0, (slots + 1) * sizeof(void*)));
+    auto** table = OwnTable(object);
     if (!table) return false;
-    *table++ = *object;
-    for (int i = 0; i < slots; ++i) table[i] = jumps + i * 16;
     table[12] = reinterpret_cast<void*>(&DrawIndexed); table[13] = reinterpret_cast<void*>(&Draw);
     table[20] = reinterpret_cast<void*>(&DrawIndexedInstanced); table[21] = reinterpret_cast<void*>(&DrawInstanced);
     table[33] = reinterpret_cast<void*>(&SetTargets); table[34] = reinterpret_cast<void*>(&SetTargetsWrites);
@@ -453,6 +498,7 @@ void BeforePresent(IDXGISwapChain* chain) {
     g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0;
     ReadProbes(); Keys();
     if (++g.frame % 60 == 1) ReadOptions();
+    if (g.frame == 120) Starting(false);
 }
 
 void GuardedPresent(IDXGISwapChain* chain) {
@@ -462,31 +508,26 @@ void GuardedPresent(IDXGISwapChain* chain) {
 }
 HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* c, UINT sync, UINT flags) {
     if (!g.inside && !(flags & DXGI_PRESENT_TEST)) GuardedPresent(c);
-    return realPresent(c, sync, flags);
+    return Real<PresentFn>(c, 8)(c, sync, flags);
 }
 HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* c, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
     if (!g.inside && !(flags & DXGI_PRESENT_TEST)) GuardedPresent(c);
-    return realPresent1(c, sync, flags, p);
+    return Real<Present1Fn>(c, 22)(c, sync, flags, p);
 }
 HRESULT STDMETHODCALLTYPE Resize(IDXGISwapChain* c, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
     if (c == g.chain) { g.screen = nullptr; g.width = g.height = 0; g.onScreen = false; g.effects.Forget(); }
-    return realResize(c, n, w, h, f, flags);
+    return Real<ResizeFn>(c, 13)(c, n, w, h, f, flags);
 }
 
-void HookWindow(ID3D11Device* device) {
-    ComPtr<IDXGIDevice> dxgi; ComPtr<IDXGIAdapter> adapter; ComPtr<IDXGIFactory> factory;
-    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return;
-    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr, nullptr, nullptr);
-    DXGI_SWAP_CHAIN_DESC desc{}; desc.BufferCount = 1; desc.BufferDesc.Width = desc.BufferDesc.Height = 8;
-    desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; desc.OutputWindow = window;
-    desc.SampleDesc.Count = 1; desc.Windowed = TRUE;
-    ComPtr<IDXGISwapChain> chain; ComPtr<IDXGISwapChain1> chain1;
-    const HRESULT hr = factory->CreateSwapChain(device, &desc, &chain);
-    if (SUCCEEDED(hr)) {
-        Patch(chain.Get(), 8, &Present, realPresent); Patch(chain.Get(), 13, &Resize, realResize);
-        if (SUCCEEDED(chain.As(&chain1))) Patch(chain1.Get(), 22, &Present1, realPresent1);
-    } else Log("no window hook 0x%08lx", hr);
-    chain1.Reset(); chain.Reset(); DestroyWindow(window);
+void HookWindow(IDXGISwapChain* chain) {
+    void*** object = reinterpret_cast<void***>(chain);
+    if ((*object)[8] == reinterpret_cast<void*>(&Present)) return;
+    ComPtr<IDXGISwapChain1> newer; chain->QueryInterface(IID_PPV_ARGS(&newer));
+    auto** table = OwnTable(object);
+    if (!table) { g.broken = true; Log("the game's window could not be watched"); return; }
+    table[8] = reinterpret_cast<void*>(&Present); table[13] = reinterpret_cast<void*>(&Resize);
+    if (static_cast<void*>(newer.Get()) == static_cast<void*>(chain)) table[22] = reinterpret_cast<void*>(&Present1);
+    InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
 }
 
 void Attach(ID3D11Device* device) {
@@ -494,10 +535,10 @@ void Attach(ID3D11Device* device) {
     g.inside = true;
     __try {
         static bool hooked = false;
-        if (!hooked) { hooked = true; Log("RocketSwap Offline Graphics, game started without anti-cheat"); HookWindow(device); ReadOptions(); }
+        if (!hooked) { hooked = true; Log("RocketSwap Offline Graphics, game started without anti-cheat"); Starting(true); ReadOptions(); }
         ID3D11DeviceContext* context = nullptr; device->GetImmediateContext(&context);
-        if (context) { g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0;
-                       if (!HookContext(context)) { g.broken = true; Log("the game's drawing could not be watched"); } context->Release(); }
+        // Overlays make devices too. Which one is the game's shows when it draws into a window.
+        if (context) { if (!HookContext(context)) Log("the game's drawing could not be watched"); context->Release(); }
     } __except (EXCEPTION_EXECUTE_HANDLER) { g.broken = true; }
     g.inside = false;
 }
@@ -506,7 +547,7 @@ void Attach(ID3D11Device* device) {
 HRESULT WINAPI CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags, const D3D_FEATURE_LEVEL* levels, UINT count,
                             UINT sdk, ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
     Park();
-    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(System(), "D3D11CreateDevice"));
+    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(Real("D3D11CreateDevice"));
     if (!real) return E_FAIL;
     const HRESULT hr = real(adapter, type, software, flags, levels, count, sdk, device, level, context);
     // The game asks with a context; overlays and probes that only look at the device are left alone.
@@ -517,7 +558,7 @@ HRESULT WINAPI CreateDeviceAndSwapChain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE t
                                         UINT sdk, const DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** chain, ID3D11Device** device,
                                         D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
     Park();
-    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(GetProcAddress(System(), "D3D11CreateDeviceAndSwapChain"));
+    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(Real("D3D11CreateDeviceAndSwapChain"));
     if (!real) return E_FAIL;
     const HRESULT hr = real(adapter, type, software, flags, levels, count, sdk, desc, chain, device, level, context);
     if (SUCCEEDED(hr) && device && context && (*device)->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) Attach(*device);
@@ -528,7 +569,7 @@ HRESULT WINAPI CreateDeviceAndSwapChain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE t
 // Everything else goes straight to Windows.
 using Any = UINT_PTR(WINAPI*)(UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR);
 #define PASS(name) extern "C" UINT_PTR WINAPI Pass_##name(UINT_PTR a, UINT_PTR b, UINT_PTR c, UINT_PTR d, UINT_PTR e, UINT_PTR f, UINT_PTR g, UINT_PTR h, UINT_PTR i, UINT_PTR j, UINT_PTR k, UINT_PTR l) { \
-    static const auto real = reinterpret_cast<Any>(GetProcAddress(offline::System(), #name)); \
+    static const auto real = reinterpret_cast<Any>(offline::Real(#name)); \
     return real ? real(a, b, c, d, e, f, g, h, i, j, k, l) : static_cast<UINT_PTR>(E_NOTIMPL); }
 #include "passthrough.h"
 extern "C" HRESULT WINAPI Hook_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TYPE b, HMODULE c, UINT d, const D3D_FEATURE_LEVEL* e, UINT f, UINT g, ID3D11Device** h, D3D_FEATURE_LEVEL* i, ID3D11DeviceContext** j) {
