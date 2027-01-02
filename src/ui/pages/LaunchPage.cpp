@@ -188,16 +188,22 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
             lastLaunchError_.clear();
             launchLockedUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             watchedLauncher_ = backend::PlatformLabel(context.state->launch.platform);
-            const auto engine = backend::LoadEngineStyle();
-            pickInEpic_ = engine.Offline() && !engine.epicNoEac && context.state->launch.platform == backend::LaunchPlatform::Epic;
-            gameStartWatch_ = WatchGameStart(pickInEpic_ ? 180 : kGameStartWaitSeconds);
-            if (!result.second.empty()) {
+            epicPlan_ = backend::LastEpicPlan();
+            gameStartWait_ = epicPlan_ == backend::EpicPlan::Normal ? kGameStartWaitSeconds : 180;
+            gameStartWatch_ = WatchGameStart(gameStartWait_);
+            const bool pick = epicPlan_ == backend::EpicPlan::Pick;
+            if (pick && !result.second.empty())
+                LogWarning("Launch", "RocketSwap could not switch the anti-cheat in Epic for you. " + result.second);
+            if (!result.second.empty() && !pick) {
                 LogWarning("Launch", result.second);
                 PushToast(ToastTone::Warning, "Rocket League is starting", result.second);
-            } else if (pickInEpic_) {
+            } else if (pick) {
                 LogInfo("Launch", "UE6 Offline is ready. In Epic, open your Library, click the three dots on Rocket League and pick \"Launch without Anti-Cheat\".");
                 PushToast(ToastTone::Info, "One click left in Epic",
                           "Library > three dots on Rocket League > Launch without Anti-Cheat");
+            } else if (epicPlan_ == backend::EpicPlan::Restarted) {
+                LogInfo("Launch", "Epic is restarting and then opens Rocket League.");
+                PushToast(ToastTone::Success, "Epic is restarting", "It opens Rocket League by itself. This takes a little longer.");
             } else {
                 LogInfo("Launch", "Rocket League launch request was sent successfully.");
                 PushToast(ToastTone::Success, "Rocket League is starting",
@@ -214,9 +220,9 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
     }
     // RS-L05: the launcher accepted the request but the game never started.
     if (gameStartWatch_ && gameStartWatch_->load() != 0) {
-        if (gameStartWatch_->load() == 2 && !pickInEpic_) {
+        if (gameStartWatch_->load() == 2 && epicPlan_ != backend::EpicPlan::Pick) {
             LogWarningDetailed("Launch", kGameNotStarted,
-                GameNotStartedTechnical(watchedLauncher_, kGameStartWaitSeconds));
+                GameNotStartedTechnical(watchedLauncher_, gameStartWait_));
             lastLaunchError_ = kGameNotStarted;
             app::RequestWindowAttention();
             PushToast(ToastTone::Warning, "Rocket League did not start", kGameNotStarted);
@@ -291,8 +297,9 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 std::max(copyHeight, actionHeight);
             // The launch step and its bar, until the game opens.
             auto progress = launching_ ? backend::launchProgress.Now() : backend::LaunchProgress::View{};
-            if (!launching_ && gameStartWatch_) progress = {true, pickInEpic_
-                ? "Now in Epic: Library > three dots on Rocket League > Launch without Anti-Cheat" : "Waiting for Rocket League to open", 1.0f};
+            if (!launching_ && gameStartWatch_) progress = {true,
+                epicPlan_ == backend::EpicPlan::Pick ? "Now in Epic: Library > three dots on Rocket League > Launch without Anti-Cheat" :
+                epicPlan_ == backend::EpicPlan::Restarted ? "Epic is restarting, then Rocket League opens" : "Waiting for Rocket League to open", 1.0f};
             const float barHeight = std::round(6.0f * scale);
             const float progressHeight = progress.active ? m.xl + type::LineHeight(type::Role::Secondary) + m.sm + barHeight : 0.0f;
             const ImRect hero = TakeTop(area, std::ceil(bodyHeight + progressHeight + m.x3l * 2.0f));
@@ -369,6 +376,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                     std::vector<backend::LaunchProgress::Step> steps{{step::Files, 2.0}, {step::Lobby, 12.0}, {step::Cars, 1.0},
                         {step::Effects, 9.0}, {step::Maps, 1.0}, {step::Items, 6.0}, {step::Menu, 20.0}};
                     if (backend::LoadEngineStyle().enabled) steps.push_back({step::Style, 12.0});
+                    if (platform == backend::LaunchPlatform::Epic) steps.push_back({step::Epic, 1.0});
                     steps.push_back({step::Start, 2.0});
                     wchar_t local[MAX_PATH]{};
                     GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
@@ -478,7 +486,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             if (!swaps->VerifyEquipped())
                                 return std::make_pair(false, "Equipped swaps changed during launch preparation: " + swaps->LastError());
                             const bool ok=launcher->Launch(platform,{});
-                            return std::make_pair(ok,ok ? std::string{} : launcher->LastError()); },
+                            return std::make_pair(ok, launcher->LastError()); },
                         [titles,swaps,gameService,assets,gameRoot] {
                             titles->StopPreparedProxy();
                             const auto engineStyle = backend::RestoreEngineStyle(assets);

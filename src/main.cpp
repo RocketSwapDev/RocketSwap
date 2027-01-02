@@ -10,6 +10,7 @@
 #include "app/Application.h"
 #include "app/InstanceHandoff.h"
 #include "app/Uninstall.h"
+#include "backend/EpicAntiCheat.h"
 
 namespace {
 
@@ -127,6 +128,7 @@ LONG WINAPI UnhandledCrash(EXCEPTION_POINTERS* info) {
 }  // namespace
 
 int APIENTRY wWinMain(_In_ HINSTANCE, _In_opt_ HINSTANCE, _In_ LPWSTR commandLine, _In_ int) {
+    if (rs::backend::RunEpicPutBack(commandLine)) return 0;
     const DWORD restartParent = RestartParentId(commandLine);
     std::wstring handoffError;
     if (!rs::app::WaitForPreviousInstance(restartParent, 120000, handoffError)) {

@@ -39,11 +39,16 @@ offline::Seen Look(const std::filesystem::path& exe) {
     return seen;
 }
 
-bool WriteSettings(const EngineStyleSettings& settings) {
+std::filesystem::path Notes() {
     wchar_t local[32768]{};
-    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768)) return false;
-    const auto folder = std::filesystem::path(local) / L"RocketSwapRS/OfflineGraphics";
+    return GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768) ? std::filesystem::path(local) / L"RocketSwapRS/OfflineGraphics" : std::filesystem::path{};
+}
+
+bool WriteSettings(const EngineStyleSettings& settings) {
+    const auto folder = Notes();
+    if (folder.empty()) return false;
     std::error_code ec; std::filesystem::create_directories(folder, ec);
+    std::filesystem::remove(folder / L"starting", ec);
     std::ofstream out(folder / L"settings.ini", std::ios::trunc);
     out << "enabled=1\nquality=" << settings.offlineQuality << '\n';
     out.close();
@@ -97,7 +102,9 @@ bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSett
     worker = std::thread([folder, exe] {
         offline::Session session(folder, GetTickCount64());
         while (!stop && !session.Over()) {
-            state = session.Step(Look(exe), GetTickCount64());
+            auto seen = Look(exe);
+            std::error_code ignored; seen.starting = std::filesystem::exists(Notes() / L"starting", ignored);
+            state = session.Step(seen, GetTickCount64());
             Sleep(session.Current() == offline::State::Running ? 500 : 20);
         }
         // While the game still runs, the layer stays parked until the next start of RocketSwap.

@@ -6,6 +6,7 @@
 #include "backend/LaunchSupport.h"
 #include "backend/Appearance.h"
 #include "backend/EngineStyle.h"
+#include "backend/EpicAntiCheat.h"
 #include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CarColors.h"
@@ -295,6 +296,10 @@ bool RunColorPatcherRestore(const std::filesystem::path& patcher,
 
 // Tells the player whether UE6 Offline made it into the game.
 void ReportOfflineGraphics() {
+    if (const auto [good, text] = backend::TakeEpicNews(); !text.empty()) {
+        good ? ui::LogInfo("Epic", text) : ui::LogWarning("Epic", text);
+        ui::PushToast(good ? ui::ToastTone::Success : ui::ToastTone::Warning, good ? "Anti-cheat is back on" : "Anti-cheat is still off", text);
+    }
     static auto last = offline::State::Off;
     const auto now = backend::OfflineGraphicsState();
     if (now == last) return;
@@ -308,6 +313,9 @@ void ReportOfflineGraphics() {
             ui::LogInfo("UE6 Offline", "The game uses RocketSwap's lighting. F10 turns it on and off.");
             ui::PushToast(ui::ToastTone::Success, "UE6 Offline is on", "Press F10 in the game to compare. Online matches don't work in this mode.");
             break;
+        case offline::State::Stopped:
+            warn("Rocket League closed while it was starting with UE6 Offline. Try again or pick another engine. If it happens again, send us "
+                 "layer.log from %LOCALAPPDATA%\\RocketSwapRS\\OfflineGraphics."); break;
         case offline::State::AntiCheat:
             warn("Rocket League started with its anti-cheat, so nothing was added. Close it, launch again and pick \"Launch without Anti-Cheat\"."); break;
         case offline::State::NotLoaded:
@@ -497,6 +505,7 @@ bool Application::Initialize() {
     state_.inventoryLaunchPromptSeen = state_.preferences.ownedInventorySynced;
     SetLanguage(state_.preferences.languageIndex);
     CleanupStaleProxyState(std::filesystem::u8path(assetsDir_));
+    backend::ResumeEpicAntiCheat();
 
     platform::WindowConfig config;
     config.title = L"RocketSwap";
@@ -1044,6 +1053,7 @@ void Application::Shutdown() {
         const bool gameRunning = backend_->hub().game->Status().running;
         RestoreItemSwapsForSession(backend_->hub(), /*scheduleIfRunning=*/gameRunning);
         backend::StopOfflineGraphics();
+        backend::LeaveEpicAntiCheat(gameRunning);
         RevertRocketSwapGameMods(backend_->hub(), std::filesystem::u8path(assetsDir_));
         if (!gameRunning && !backend_->hub().launch->RestoreIntroBranding())
             ui::LogError("Intro branding", backend_->hub().launch->LastError());

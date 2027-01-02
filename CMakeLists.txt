@@ -155,6 +155,11 @@ add_executable(RocketSwapOfflineGraphicsContracts EXCLUDE_FROM_ALL tools/offline
 target_include_directories(RocketSwapOfflineGraphicsContracts PRIVATE src tools/offline-graphics "${offline_gen}")
 target_compile_definitions(RocketSwapOfflineGraphicsContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(RocketSwapOfflineGraphicsContracts PRIVATE dxguid)
+# Switching the anti-cheat off and on in Epic's launch options, with a pretend launcher.
+add_executable(RocketSwapEpicAntiCheatContracts EXCLUDE_FROM_ALL tools/epic-anti-cheat-test.cpp src/backend/EpicAntiCheat.cpp)
+target_include_directories(RocketSwapEpicAntiCheatContracts PRIVATE src third_party/json/single_include)
+target_compile_definitions(RocketSwapEpicAntiCheatContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(RocketSwapEpicAntiCheatContracts PRIVATE shell32 advapi32)
 # Embed the build's asset names so an edited file in the install directory
 # cannot tell the uninstaller to delete arbitrary paths.
 file(GLOB_RECURSE rs_assets CONFIGURE_DEPENDS LIST_DIRECTORIES false

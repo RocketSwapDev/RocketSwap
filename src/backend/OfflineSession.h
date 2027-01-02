@@ -19,6 +19,7 @@ inline constexpr char kMark[] = "RocketSwap Offline Graphics 1";
 
 enum class State {
     Off,        // no session
+    Stopped,    // the game closed before its first pictures with the layer
     Waiting,    // ready, the game has not started yet
     Starting,   // the game starts, the layer is in place
     Running,    // the game uses the layer
@@ -27,7 +28,7 @@ enum class State {
     Late,       // the game was not started in time
     Failed,     // a file could not be moved
 };
-struct Seen { bool game = false; bool antiCheat = false; };
+struct Seen { bool game = false; bool antiCheat = false; bool starting = false; };  // starting: the layer waits for the first pictures
 
 inline bool Ours(const fs::path& file) {
     std::ifstream in(file, std::ios::binary);
@@ -67,7 +68,7 @@ public:
                 if (!fs::exists(live, ec) && fs::exists(parked, ec)) return state_ = State::Running;
                 return !seen.game || now - since_ >= 60000 ? End(State::NotLoaded) : state_;
             case State::Running:
-                return seen.game ? state_ : End(State::Off);
+                return seen.game ? state_ : End(seen.starting ? State::Stopped : State::Off);
             default: return state_;
         }
     }

@@ -18,7 +18,7 @@ struct EngineStyleSettings {
     // UE6 Offline: UE6 Style plus RocketSwap's own lighting, without the anti-cheat.
     bool offline = false;
     int offlineQuality = 1;      // 0 Balanced, 1 High, 2 Ultra
-    bool epicNoEac = false;      // the player added -noeac to Epic's launch options
+    bool epicAuto = true;        // RocketSwap switches the anti-cheat off and on in Epic (EpicAntiCheat.h)
     bool Offline() const { return enabled && offline; }
 };
 EngineStyleSettings LoadEngineStyle();

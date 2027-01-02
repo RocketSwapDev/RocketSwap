@@ -62,6 +62,9 @@ static void Sessions() {
       Check(s.Step({true, false}, 30) == State::Running, "running once the game loaded it");
       Check(s.Step({}, 40) == State::Off && clean(), "gone after the game"); }
     Put(parked, ours);
+    { Session s(folder, 0); s.Step({true, false}, 10); fs::rename(live, parked); s.Step({true, false, true}, 20);
+      Check(s.Step({false, false, true}, 30) == State::Stopped && s.Over() && clean(), "closed before its first pictures"); }
+    Put(parked, ours);
     { Session s(folder, 0);
       Check(s.Step({false, true}, 10) == State::AntiCheat && clean(), "the anti-cheat starts first: nothing is added"); }
     Put(parked, ours);

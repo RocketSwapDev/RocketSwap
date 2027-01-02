@@ -63,7 +63,7 @@ EngineStyleSettings LoadEngineStyle() {
         settings.askGraphics = value.value("askGraphics", true);
         settings.offline = value.value("offline", false);
         settings.offlineQuality = std::clamp(value.value("offlineQuality", 1), 0, 2);
-        settings.epicNoEac = value.value("epicNoEac", false);
+        settings.epicAuto = value.value("epicAuto", true);
     } catch (...) {}
     return settings;
 }
@@ -73,7 +73,7 @@ bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error) tr
     std::ofstream out(temp);
     out << Json{{"version", 1}, {"enabled", settings.enabled}, {"grass", settings.grass}, {"colors", settings.colors},
                 {"grassHeight", settings.height}, {"askGraphics", settings.askGraphics},
-                {"offline", settings.offline}, {"offlineQuality", settings.offlineQuality}, {"epicNoEac", settings.epicNoEac}}.dump(2);
+                {"offline", settings.offline}, {"offlineQuality", settings.offlineQuality}, {"epicAuto", settings.epicAuto}}.dump(2);
     out.close();
     if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "UE6 Style settings could not be saved."; return false;

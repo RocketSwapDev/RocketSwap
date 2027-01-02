@@ -7,6 +7,7 @@
 #include <string>
 #include <utility>
 
+#include "backend/EpicAntiCheat.h"
 #include "ui/pages/Page.h"
 
 namespace rs::ui {
@@ -21,7 +22,8 @@ private:
     // Detached so closing RocketSwap never waits for it.
     std::shared_ptr<std::atomic<int>> gameStartWatch_;
     std::string watchedLauncher_;
-    bool pickInEpic_ = false;  // UE6 Offline waits for the player's click in Epic
+    backend::EpicPlan epicPlan_ = backend::EpicPlan::Normal;
+    int gameStartWait_ = 0;
     bool launching_ = false;
     std::shared_ptr<std::atomic_bool> failureReported_;
     std::string diagnosticAttempt_;

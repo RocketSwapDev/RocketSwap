@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 
+#include "backend/EpicAntiCheat.h"
 #include "ui/components/Button.h"
 #include "ui/components/Dropdown.h"
 #include "ui/components/GraphicsPanel.h"
@@ -136,6 +137,34 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     }
     SkipTop(area, m.x3l);
 
+    // --- Epic without the anti-cheat -----------------------------------
+    if (ImGui::GetTime() >= epicCheck_) {
+        epicCheck_ = ImGui::GetTime() + 2.0;
+        epicOff_ = backend::EpicAntiCheatIsOff();
+        gameRuns_ = context.services.game->Status().running;
+    }
+    if (epicOff_ || backend::EpicAntiCheatBusy()) {
+        const bool working = backend::EpicAntiCheatBusy();
+        const char* title = "Epic starts Rocket League without its anti-cheat";
+        const char* detail = gameRuns_ ? "You can't play online like this. Close Rocket League first, then turn it back on here."
+                                       : "You can't play online like this. Turning it back on takes -noeac out of Epic's launch options and restarts Epic.";
+        ButtonOptions button;
+        button.variant = ButtonVariant::Primary;
+        button.size = ButtonSize::Medium;
+        button.disabled = working || gameRuns_;
+        const char* label = working ? "Restarting Epic..." : "Turn it back on";
+        const float buttonWidth = ButtonWidth(label, button);
+        const float rowHeight = std::max(ListRowHeight(detail, width - buttonWidth - m.xl * 3.0f), ButtonHeight(button.size) + m.md * 2.0f);
+        ImRect card = TakeTop(area, rowHeight + m.md * 2.0f);
+        Surface(card);
+        card = Inset(card, 0.0f, m.md);
+        if (Button("##epicAntiCheat", ListRow(card, title, detail, buttonWidth, false, ButtonHeight(button.size)), label, button)) {
+            backend::TurnEpicAntiCheatOn();
+            epicCheck_ = 0.0;
+        }
+        SkipTop(area, m.x3l);
+    }
+
     // --- style options --------------------------------------------------
     if (settings_.enabled) {
         const char* note = "Rocket League still runs on Unreal Engine 3. This only changes how it looks on your PC, and it can lower "
@@ -190,8 +219,8 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Offline options", about, width) + m.md), "UE6 Offline options", about);
             static constexpr Row offlineRows[] = {
                 {"Lighting quality", "More rays look smoother and cost more FPS."},
-                {"Epic starts without the anti-cheat", "Turn this on only after adding -noeac to Rocket League's launch options in Epic. Then you don't need the "
-                                                       "extra click. Remove it there to play online."},
+                {"Switch the anti-cheat in Epic for me", "RocketSwap closes and reopens Epic before you play, and again after the game so online play works. "
+                                                         "If this is off, you pick \"Launch without Anti-Cheat\" in Epic yourself."},
             };
             static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"};
             float height = 0.0f;
@@ -206,7 +235,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
                                            qualities, settings_.offlineQuality);
             const ImRect second = TakeTop(box, ListRowHeight(offlineRows[1].detail, width - dropdownWidth - m.xl * 3.0f));
             offlineChanged |= Toggle(offlineRows[1].title, ListRow(second, offlineRows[1].title, offlineRows[1].detail, ToggleSize().x, false, ToggleSize().y),
-                                     settings_.epicNoEac);
+                                     settings_.epicAuto);
             if (offlineChanged) save(old);
             SkipTop(area, m.x3l);
         }

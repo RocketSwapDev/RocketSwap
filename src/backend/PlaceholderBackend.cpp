@@ -15,6 +15,7 @@
 #include "backend/NativeAvatar.h"
 #include "backend/Appearance.h"
 #include "backend/EngineStyle.h"
+#include "backend/EpicAntiCheat.h"
 #include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CustomCars.h"
@@ -3781,7 +3782,6 @@ public:
             rs::ui::LogInfo("UE6 Style", "Preparing the arenas. The first launch takes a bit longer.");
         }
         const auto style = PrepareEngineStyle(launchRoot, assetsRoot, [](float done) { launchProgress.Part(done); });
-        launchProgress.Start(launch_step::Start);
         if (!style.first || style.second.rfind("UE6 Style was not prepared", 0) == 0)
             rs::ui::LogWarningDetailed("UE6 Style",
                 "UE6 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);
@@ -3988,12 +3988,17 @@ public:
                                           : L"heroic://launch/rocket-league";
         if (engineStyle.Offline()) {
             if (!ArmOfflineGraphics(launchRoot, engineStyle, lastError_)) { rollbackNameProxy(); return false; }
-            // Each launcher's own start without the anti-cheat. Epic accepts no extra arguments in a
-            // link, so the player picks it there, unless -noeac is in Epic's launch options.
+            // Each launcher's own start without the anti-cheat. Epic accepts no extra arguments in a link,
+            // so -noeac goes into its launch options, or the player picks it there.
             if (platform == LaunchPlatform::Steam) target = L"steam://launch/252950/option1";
             else if (platform != LaunchPlatform::Epic) target = L"heroic://launch?appName=Sugar&runner=legendary&arg=-noeac";
-            else if (!engineStyle.epicNoEac) target = L"com.epicgames.launcher://";
         }
+        launchProgress.Start(launch_step::Epic);
+        std::string notice;
+        const auto epicPlan = BeginEpicLaunch(platform == LaunchPlatform::Epic, engineStyle.Offline(), engineStyle.epicAuto, notice);
+        struct EpicLaunch { bool started = false; ~EpicLaunch() { EndEpicLaunch(started); } } epicLaunch;
+        if (epicPlan == EpicPlan::Pick) target = L"com.epicgames.launcher://";
+        launchProgress.Start(launch_step::Start);
         // Launcher protocols are the supported ownership-aware way to start
         // Rocket League. Steam accepts launch options after the URL; Epic and
         // Heroic own their argument forwarding and are opened without a fake
@@ -4009,6 +4014,8 @@ public:
             rollbackNameProxy();
             return false;
         }
+        epicLaunch.started = true;
+        lastError_ = notice;  // the launch goes on
         { std::scoped_lock lock(stateMutex_); preferred_ = platform; }  // Launch thread; the UI also reads it.
         // From here the branded files belong to the live launch session. The
         // application/game-exit watchdog owns their eventual restoration.
