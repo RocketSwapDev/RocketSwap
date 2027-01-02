@@ -186,7 +186,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         // --- UE6 Offline --------------------------------------------------
         if (settings_.Offline()) {
             const char* about = "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
-                                "To play online again, pick another engine or just launch normally.";
+                                "To play online, pick another engine here first.";
             SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Offline options", about, width) + m.md), "UE6 Offline options", about);
             static constexpr Row offlineRows[] = {
                 {"Lighting quality", "More rays look smoother and cost more FPS."},
@@ -243,9 +243,9 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     }
 
     DrawGraphicsPanel(area, context, settings_.enabled && settings_.grass
-        ? "These settings are only for UE6 Style. Your normal ones come back when you switch to Unreal Engine 3. Lower presets hide the tall grass."
-        : settings_.enabled ? "These settings are only for UE6 Style. Your normal ones come back when you switch to Unreal Engine 3."
-                            : "These are your normal settings. UE6 Style keeps its own, so you can switch back at any time.");
+        ? "These settings are only for UE6 Style and UE6 Offline. Your normal ones come back when you switch to Unreal Engine 3. Lower presets hide the tall grass."
+        : settings_.enabled ? "These settings are only for UE6 Style and UE6 Offline. Your normal ones come back when you switch to Unreal Engine 3."
+                            : "These are your normal settings. UE6 Style and UE6 Offline keep their own, so you can switch back at any time.");
     SkipTop(area, PageBottomPadding());
     ReserveTo(area.Min.y);
     EndScrollArea();

@@ -96,7 +96,7 @@ const char* PageDescription(PageId page) {
         case PageId::Crates:
             return "Win free titles for Rocket League with daily keys and event crates.";
         case PageId::UnrealEngine:
-            return "Switch between the normal look and the experimental UE6 Style.";
+            return "Switch between the normal look and the experimental UE6 looks.";
         case PageId::Launch:
             return Tr("Pick a platform and start Rocket League with your configuration.");
         case PageId::Settings:

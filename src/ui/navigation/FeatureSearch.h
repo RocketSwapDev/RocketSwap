@@ -74,6 +74,7 @@ inline std::vector<Feature> FindFeatures(const std::string& query) {
         {Overlays, "Interface", "scale display scoreboard key button", 2},
         {Overlays, "Workshop menu", "in game maps hotkey", 3},
         {UnrealEngine, "UE6 Style", "ue6 unreal engine 6 graphics tall 3d grass film colors shaders"},
+        {UnrealEngine, "UE6 Offline", "ue6 offline ray tracing path tracing global illumination reflections lighting no anti-cheat eac"},
         {UnrealEngine, "Max graphics", "ultra quality detail mode shadows bloom"},
         {Settings, "Rocket League folder", "general game setup path location", 0},
         {Settings, "Launch with JoyToKey", "controller", 0},
