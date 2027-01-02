@@ -295,7 +295,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     }
     Run(context, GlowUp, average_.width, average_.height, {cam, averageDown_[2].view.Get(), averageDown_[4].view.Get()}, {average_.write.Get()});
     Run(context, Mood, 1, 1, {cam, averageDown_[4].view.Get(), mood_[last].view.Get()}, {mood_[now].write.Get()});
-    Run(context, Beams, beams_.width, beams_.height, {cam, glowDown_[2].view.Get()}, {beams_.write.Get()});
+    Run(context, Beams, beams_.width, beams_.height, {cam, glowDown_[2].view.Get(), nullptr, z}, {beams_.write.Get()});
 
     auto* light = clean_[1].view.Get();
     Run(context, Compose, w, h, {cam, distance_.view.Get(), beforeView_.Get(), n, z, light, cleanMirror_.view.Get(), glowUp_[0].view.Get(),

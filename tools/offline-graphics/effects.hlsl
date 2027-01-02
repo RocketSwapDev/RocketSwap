@@ -342,6 +342,20 @@ void Mood() {
     MoodOut[0] = Reset ? now : lerp(MoodBefore[0], now, 0.04);
 }
 
+// Lamps hang above or around the arena. A white car or the ball on the pitch is bright too, but is no lamp.
+float Lamp(Camera c, float2 uv, float2 around) {
+    float sum = 0;
+    for (uint i = 0; i < 4; ++i) {
+        const float2 at = uv + around * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1);
+        const float z = GlowDistance.SampleLevel(Point, at, 0);
+        const float3 p = Place(c, at, z) + c.position;
+        if (z >= Far * 0.5) sum += 1.0;
+        else if (!CameraKnown) sum += saturate(z / 3000.0 - 1.0);
+        else sum += max(smoothstep(1400.0, 2000.0, p.z), abs(p.x) > 4300.0 || abs(p.y) > 6100.0);
+    }
+    return sum * 0.25;
+}
+
 // Dust in the air below lamps: every place looks up and collects the lamps it would be lit by.
 [numthreads(8, 8, 1)]
 void Beams(uint2 id : SV_DispatchThreadID) {
@@ -357,11 +371,11 @@ void Beams(uint2 id : SV_DispatchThreadID) {
         const float s = sin(a * 0.11), k = cos(a * 0.11);
         const float2 way = float2(up.x * k - up.y * s, up.x * s + up.y * k) * float2(size.y / size.x, 1.0);
         const float side = exp(-a * a * 0.22);
-        for (uint i = 0; i < 14; ++i) {
-            const float t = (i + 0.5) / 14.0;
+        for (uint i = 0; i < 20; ++i) {
+            const float t = (i + Noise(id, 0)) / 20.0;
             const float2 at = uv + way * (t * 0.42);
             const float fade = side * (1.0 - t) * (1.0 - t);
-            if (all(at == saturate(at))) sum += GlowIn.SampleLevel(Linear, at, 0) * fade;
+            if (all(at == saturate(at))) sum += GlowIn.SampleLevel(Linear, at, 0) * (fade * Lamp(c, at, 1.5 / size));
             total += fade;
         }
     }
