@@ -134,6 +134,9 @@ bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSett
         }
         // While the game still runs, the layer stays parked until the next start of RocketSwap.
         if (!session.Over()) { offline::Remove(folder); state = offline::State::Off; }
+        // The session can end while the game is open. The player's own render scale comes back once it closed.
+        while (!stop && Look(exe).game) Sleep(500);
+        if (!stop) try { RestoreRenderScale(); } catch (const std::exception&) {}  // tried again at the next start
     });
     return true;
 }

@@ -1,5 +1,6 @@
 #include "backend/EngineStyle.h"
 #include "backend/HelperLaunchError.h"
+#include "backend/OfflineGraphics.h"
 #include <windows.h>
 #include <shlobj.h>
 #include <algorithm>
@@ -110,7 +111,8 @@ void RestoreRenderScale() {
     graphics::RestoreScale(GraphicsSettingsFile(), Folder() / L"render-scale.json");
 }
 graphics::EngineSwitch SyncEngineGraphics(bool gameRunning) {
-    if (!gameRunning) RestoreRenderScale();
+    // The next start of the game still needs the smaller picture.
+    if (!gameRunning && OfflineGraphicsState() != offline::State::Waiting) RestoreRenderScale();
     std::lock_guard lock(graphicsMutex);
     return graphics::SwitchEngine(GraphicsSettingsFile(), Folder() / L"graphics.json", LoadEngineStyle().enabled, gameRunning);
 }
