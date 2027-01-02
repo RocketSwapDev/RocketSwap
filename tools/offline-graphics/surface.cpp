@@ -142,11 +142,12 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
         if (!pixel || FAILED(pixel->GetPrivateData(kKind, &size, &kind_)) || size != sizeof kind_) kind_ = {};
     }
     ComPtr<ID3D11BlendState> blend; float factor[4]; UINT mask = 0; context->OMGetBlendState(&blend, factor, &mask);
-    if (!blend) { mix_ = Mix::Solid; bare_ = false; }
+    if (!blend) { mix_ = Mix::Solid; bare_ = false; for (auto& l : loses_) l = false; }
     else if (blend.Get() != blend_) {
         D3D11_BLEND_DESC d{}; blend->GetDesc(&d); const auto& first = d.RenderTarget[0];
         mix_ = first.BlendEnable ? Mix::Blended : first.RenderTargetWriteMask & 7 ? Mix::Solid : Mix::Nothing;
         bare_ = d.IndependentBlendEnable && !(d.RenderTarget[2].RenderTargetWriteMask & 7);      // what it writes besides the color gets lost
+        for (int i = 0; i < 3; ++i) loses_[i] = d.IndependentBlendEnable && !(d.RenderTarget[i + 1].RenderTargetWriteMask & 7);
     }
     blend_ = blend.Get();
     ComPtr<ID3D11DepthStencilState> depth; UINT reference = 0; context->OMGetDepthStencilState(&depth, &reference);
@@ -164,6 +165,7 @@ void Surfaces::Before(ID3D11DeviceContext* context) {
         again_ = cover_ = used_ && deep_ && mix_ != Mix::Nothing && (mix_ == Mix::Solid || writes_);
         return;
     }
+    ++drawn_; for (int i = 0; i < 3; ++i) lost_[i] += loses_[i];
     if (Tie(context)) again_ = kind_.count || !kind_.clear || kind_.images < 4 || bare_;
 }
 

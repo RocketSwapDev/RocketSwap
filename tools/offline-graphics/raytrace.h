@@ -57,7 +57,7 @@ public:
     std::string Report() const;
 
 private:
-    static constexpr UINT kFrames = 3, kChecks = 1536, kRow = 4096;
+    static constexpr UINT kFrames = 3, kChecks = 1536, kCheckRows = kChecks * 3 + 4, kRow = 4096;      // the last four rows: the camera
     static constexpr UINT kFreshCorners = kRow * 960, kMovingCorners = 1500000, kPoolCorners = 11000000, kCells = 1u << 21;
     struct Shared { ComPtr<ID3D11Texture2D> texture; ComPtr<ID3D11ShaderResourceView> view; ComPtr<ID3D11UnorderedAccessView> write; ComPtr<ID3D12Resource> other; };
     // steady: how often it was still there. good and bad: how often the picture showed it, and how often it wasn't there.
@@ -65,7 +65,8 @@ private:
     struct Kept { float corner[9]; UINT at; D3D12_GPU_VIRTUAL_ADDRESS shape; UINT64 room; bool seen; UINT steady, number; uint64_t since; float good, bad; Group group; };
     struct Mesh {
         UINT corners = 0, id = 0, waiting = 0, moves = 0, sides = 0, copies = 0, pictures = 0; bool moving = false, wanted = true, tooBig = false;
-        uint64_t last = 0; std::vector<Kept> kept;
+        UINT drove = 0, still = 0;                                       // for moving things: how often they really did, and since when they don't
+        uint64_t last = 0; std::vector<Kept> kept; std::vector<std::array<float, 9>> spots;     // spots: where moving ones were at the last look
     };
     struct Check { uint64_t mesh; UINT at; };                            // at: where its corners wait in the pool, or kNone
     struct CheckList { ComPtr<ID3D11Buffer> staging; std::vector<Check> checks; bool waiting = false; };

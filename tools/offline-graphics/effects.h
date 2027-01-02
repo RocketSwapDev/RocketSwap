@@ -54,6 +54,7 @@ public:
     ID3D11Texture2D* PictureBefore() const { return before_.Get(); }
     ID3D11Texture2D* LightImage() const { return lightCopy_.Get(); }
     ID3D11Texture2D* DistanceImage() const { return distance_.texture.Get(); }
+    ID3D11Texture2D* MovingImage() const { return moves_.texture.Get(); }
     ID3D11Texture2D* ShineImage() const { return shine_.texture.Get(); }
     ID3D11Texture2D* FakeImage() const { return fake_.texture.Get(); }
     ID3D11Texture2D* MirrorImage() const { return cleanMirror_.texture.Get(); }

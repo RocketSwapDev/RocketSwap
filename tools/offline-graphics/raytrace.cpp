@@ -158,16 +158,16 @@ bool RayTracer::StartShapes(std::string& why) {
 
     const UINT room = tracing_ ? kFreshCorners : kMovingCorners;
     const CD3D11_BUFFER_DESC before(kMovingCorners * 16, D3D11_BIND_SHADER_RESOURCE);
-    const CD3D11_BUFFER_DESC fresh(room * 16, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE), checks(kChecks * 48, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE),
-        placed(kChecks * 48, D3D11_BIND_UNORDERED_ACCESS), range(16, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE), staging(kChecks * 48, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    const CD3D11_BUFFER_DESC fresh(room * 16, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE), checks(kCheckRows * 16, D3D11_BIND_STREAM_OUTPUT | D3D11_BIND_SHADER_RESOURCE),
+        placed(kCheckRows * 16, D3D11_BIND_UNORDERED_ACCESS), range(16, D3D11_BIND_CONSTANT_BUFFER, D3D11_USAGE_DYNAMIC, D3D11_CPU_ACCESS_WRITE), staging(kCheckRows * 16, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
     hr = device_->CreateBuffer(&fresh, nullptr, &fresh_);
     if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&before, nullptr, &before_);
     if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&checks, nullptr, &checksOnScreen_);
     if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&placed, nullptr, &checksPlaced_);
     if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&range, nullptr, &range_);
     for (auto& list : lists_) if (SUCCEEDED(hr)) hr = device_->CreateBuffer(&staging, nullptr, &list.staging);
-    const CD3D11_SHADER_RESOURCE_VIEW_DESC freshView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, room), beforeView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kMovingCorners), checksView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kChecks * 3);
-    const CD3D11_UNORDERED_ACCESS_VIEW_DESC placedView(D3D11_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kChecks * 3);
+    const CD3D11_SHADER_RESOURCE_VIEW_DESC freshView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, room), beforeView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kMovingCorners), checksView(D3D11_SRV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kCheckRows);
+    const CD3D11_UNORDERED_ACCESS_VIEW_DESC placedView(D3D11_UAV_DIMENSION_BUFFER, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, kCheckRows);
     if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(fresh_.Get(), &freshView, &freshView_);
     if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(before_.Get(), &beforeView, &beforeView_);
     if (SUCCEEDED(hr)) hr = device_->CreateShaderResourceView(checksOnScreen_.Get(), &checksView, &checksView_);
@@ -360,7 +360,18 @@ void RayTracer::ReadChecks() {
                 Place p{&list.checks[i], {data[0], data[1], data[2], data[4], data[5], data[6], data[8], data[9], data[10]}};
                 groups[p.check->mesh].push_back(p);
             }
+            float camera[16]; std::copy(data, data + 16, camera);
             context_->Unmap(list.staging.Get(), 0);
+            const bool all = list.checks.size() < kChecks;               // otherwise some things weren't looked at
+            const auto inView = [&](const float* corner) {
+                for (int n = 0; n < 3; ++n, corner += 3) {
+                    const float x = corner[0] - camera[12], y = corner[1] - camera[13], z = corner[2] - camera[14];
+                    const auto along = [&](int row) { return camera[row] * x + camera[row + 1] * y + camera[row + 2] * z; };
+                    const float ahead = along(8);
+                    if (ahead > 10.0f && std::abs(along(0) + camera[3] * ahead) < 0.96f * ahead && std::abs(along(4) + camera[7] * ahead) < 0.96f * ahead) return true;
+                }
+                return false;
+            };
             UINT known = 0, unknown = 0;
             for (auto& [key, places] : groups) {
                 const auto found = meshes_.find(key);
@@ -380,7 +391,9 @@ void RayTracer::ReadChecks() {
                     for (size_t i = 0; i < mesh.kept.size();) {
                         const auto& k = mesh.kept[i]; float d = 0;
                         for (int n = 0; n < 3; ++n) d += (k.corner[n] - p->corner[n]) * (k.corner[n] - p->corner[n]);
-                        if (!k.seen) nearest = std::min(nearest, std::sqrt(d));
+                        // A pitch is made of many equal pieces. One leaves the picture while the next one comes in beside it, and that
+                        // isn't driving. So only a place counts that the camera still sees, and where it was for a moment only.
+                        if (!k.seen && all && k.steady < 4 && inView(k.corner)) nearest = std::min(nearest, std::sqrt(d));
                         // This copy of a moving thing drove off, others of the same kind can stay.
                         if (!k.seen && mesh.moving && d < 700.0f * 700.0f) Drop(mesh, i); else ++i;
                     }
@@ -394,10 +407,22 @@ void RayTracer::ReadChecks() {
                 }
                 mesh.waiting = 0;
                 mesh.wanted = news && !mesh.moving;
+                if (mesh.moving) {
+                    // Was that right? What never really drives anywhere goes back to the things that stand still.
+                    bool left = false, came = false; std::vector<std::array<float, 9>> spots;
+                    for (const auto& p : places) {
+                        came |= std::none_of(mesh.spots.begin(), mesh.spots.end(), [&](const auto& s) { return same(s.data(), p.corner); });
+                        std::copy(p.corner, p.corner + 9, spots.emplace_back().begin());
+                    }
+                    if (came) for (const auto& s : mesh.spots) left |= inView(s.data()) && std::none_of(places.begin(), places.end(), [&](const Place& p) { return same(s.data(), p.corner); });
+                    if (left && all) { ++mesh.drove; mesh.still = 0; } else ++mesh.still;
+                    mesh.spots = std::move(spots);
+                    if (mesh.drove < 12 && mesh.still > 90) { mesh.moving = false; mesh.wanted = true; mesh.moves = 0; mesh.spots.clear(); continue; }
+                }
                 // It is gone from where it was and turns up close by: this one moves.
                 if (news && nearest < 700.0f) mesh.moves += 2; else if (mesh.moves) --mesh.moves;
                 if (mesh.moves >= 8 && !mesh.moving) {
-                    mesh.moving = true;
+                    mesh.moving = true; mesh.drove = mesh.still = 0;
                     for (size_t i = mesh.kept.size(); i-- > 0;) if (mesh.kept[i].steady < 4 || !mesh.kept[i].seen) Drop(mesh, i);
                 }
             }
@@ -483,13 +508,13 @@ D3D12_GPU_VIRTUAL_ADDRESS RayTracer::Shape(ID3D12GraphicsCommandList4* list, UIN
 
 // On the game's device: corners back into the arena, and everything the rays need to know.
 void RayTracer::Place(ID3D11ShaderResourceView* cameras) {
-    const auto place = [&](ID3D11ComputeShader* shader, ID3D11ShaderResourceView* from, ID3D11UnorderedAccessView* to, UINT first, UINT count) {
+    const auto place = [&](ID3D11ComputeShader* shader, ID3D11ShaderResourceView* from, ID3D11UnorderedAccessView* to, UINT first, UINT count, UINT more = 0) {
         D3D11_MAPPED_SUBRESOURCE map{}; const UINT range[4] = {first, count, 0, 0};
         if (FAILED(context_->Map(range_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
         std::memcpy(map.pData, range, sizeof range); context_->Unmap(range_.Get(), 0);
         ID3D11ShaderResourceView* in[2] = {cameras, from}; ID3D11Buffer* settings = range_.Get();
         context_->CSSetConstantBuffers(0, 1, &settings); context_->CSSetUnorderedAccessViews(0, 1, &to, nullptr); context_->CSSetShaderResources(0, 2, in);
-        context_->CSSetShader(shader, nullptr, 0); context_->Dispatch((count + 63) / 64, 1, 1);
+        context_->CSSetShader(shader, nullptr, 0); context_->Dispatch((count + more + 63) / 64, 1, 1);
         ID3D11UnorderedAccessView* none = nullptr; context_->CSSetUnorderedAccessViews(0, 1, &none, nullptr);
     };
     ComPtr<ID3D11Buffer> settingsBefore; context_->CSGetConstantBuffers(0, 1, &settingsBefore);
@@ -497,7 +522,7 @@ void RayTracer::Place(ID3D11ShaderResourceView* cameras) {
     if (tracing_ && freshLow_) place(placeCorners_.Get(), freshView_.Get(), corners_.write.Get(), 0, freshLow_);
     if (tracing_ && freshHigh_ < kFreshCorners) place(placeCorners_.Get(), freshView_.Get(), corners_.write.Get(), freshHigh_, kFreshCorners - freshHigh_);
     if (list_ && !list_->checks.empty()) {
-        place(placeChecks_.Get(), checksView_.Get(), checksWrite_.Get(), 0, static_cast<UINT>(list_->checks.size()) * 3);
+        place(placeChecks_.Get(), checksView_.Get(), checksWrite_.Get(), 0, static_cast<UINT>(list_->checks.size()) * 3, 4);
         context_->CopyResource(list_->staging.Get(), checksPlaced_.Get());
         list_->waiting = true;
         for (const auto& c : list_->checks) if (c.at != kNone) if (const auto m = meshes_.find(c.mesh); m != meshes_.end()) m->second.waiting = 1;

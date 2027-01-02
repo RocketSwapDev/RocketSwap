@@ -27,7 +27,7 @@ public:
     // Looks at the game's pixel shaders when it creates them.
     static void Remember(ID3D11DeviceChild* shader, const void* code, SIZE_T size);
 
-    void Begin() { used_ = false; pixel_ = nullptr; blend_ = nullptr; depthState_ = nullptr; copies_ = 0; }     // a new picture
+    void Begin() { used_ = false; pixel_ = nullptr; blend_ = nullptr; depthState_ = nullptr; copies_ = 0; drawn_ = lost_[0] = lost_[1] = lost_[2] = 0; }     // a new picture
     void Targets() { tied_ = false; again_ = false; scene_.Reset(); depth_.Reset(); }                           // the game draws into something else now
     void Leave(ID3D11DeviceContext* context);                           // the same, while the picture is still being drawn
     void Before(ID3D11DeviceContext* context);                          // before every draw of the scene
@@ -40,6 +40,7 @@ public:
         return {{{L"facing.raw", facing_.texture.Get()}, {L"gray.raw", gray_.texture.Get()}, {L"black.raw", black_.texture.Get()}, {L"gloss.raw", gloss_.texture.Get()}, {L"plain.raw", plain_.texture.Get()}}};
     }
     UINT Measured() const { return counting_; }
+    std::string Report() const { return std::to_string(drawn_) + " draws, direction lost in " + std::to_string(lost_[0]) + ", reflection in " + std::to_string(lost_[1]) + ", gloss in " + std::to_string(lost_[2]); }
 
 private:
     struct Target { ComPtr<ID3D11Texture2D> texture; ComPtr<ID3D11RenderTargetView> write; ComPtr<ID3D11ShaderResourceView> view; };
@@ -51,6 +52,7 @@ private:
     bool tied_ = false, again_ = false, used_ = false, changed_ = false, broken_ = false;
     enum class Mix : uint8_t { Nothing, Solid, Blended } mix_ = Mix::Solid;     // how the game mixes the draw with what is there
     Kind kind_; UINT copies_ = 0, counting_ = 0, order_ = 0; bool deep_ = false, writes_ = false, bare_ = false, cover_ = false;
+    UINT drawn_ = 0, lost_[3]{}; bool loses_[3]{};                      // for captures: in how many draws the game's blending keeps our images empty
     ID3D11PixelShader* pixel_ = nullptr; ID3D11BlendState* blend_ = nullptr; ID3D11DepthStencilState* depthState_ = nullptr;      // only compared, within one picture
     ComPtr<ID3D11RenderTargetView> scene_; ComPtr<ID3D11DepthStencilView> depth_;
     ID3D11Device* device_ = nullptr; D3D11_TEXTURE2D_DESC size_{};

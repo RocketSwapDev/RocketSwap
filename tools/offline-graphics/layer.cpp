@@ -221,13 +221,13 @@ void Capture(ID3D11Texture2D* screen) {
     const auto folder = Folder() / name; std::error_code ec; fs::create_directories(folder, ec);
     Save(folder / L"before.raw", g.effects.PictureBefore()); Save(folder / L"after.raw", screen); Save(folder / L"distance.raw", g.effects.DistanceImage());
     Save(folder / L"shine.raw", g.effects.ShineImage()); Save(folder / L"fake.raw", g.effects.FakeImage()); Save(folder / L"mirror.raw", g.effects.MirrorImage());
-    Save(folder / L"light.raw", g.effects.LightImage());
+    Save(folder / L"light.raw", g.effects.LightImage()); Save(folder / L"moving.raw", g.effects.MovingImage());
     for (const auto& [file, image] : g.surfaces.All()) Save(folder / file, image);
     std::ofstream(folder / L"frame.txt") << g.trace;
     std::ofstream info(folder / L"info.txt");
     info << "camera=" << g.camera.known << " slot=" << g.cameraSlot << " at=" << g.camera.at << " flipped=" << g.camera.flipped << " position=" << g.camera.position
          << " tanX=" << g.camera.tanX << " tanY=" << g.camera.tanY << " scale=" << g.camera.scale << " offset=" << g.camera.offset
-         << "\nmilliseconds=" << g.effects.Milliseconds() << "\nrays=" << (g.tracer.Ready() ? g.tracer.Report() : "off") << "\n";
+         << "\nmilliseconds=" << g.effects.Milliseconds() << "\nrays=" << (g.tracer.Ready() ? g.tracer.Report() : "off") << "\nmaterials=" << g.surfaces.Report() << "\n";
     Log("captured");
 }
 

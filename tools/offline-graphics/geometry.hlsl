@@ -18,7 +18,13 @@ void PlaceCorners(uint id : SV_DispatchThreadID) {
     Corners[uint2(i % 4096, i / 4096)] = float4(InArena(OnScreen[i]), 1);
 }
 [numthreads(64, 1, 1)]
-void PlaceChecks(uint id : SV_DispatchThreadID) { if (id < Count) Checks[id] = float4(InArena(OnScreen[id]), 1); }
+void PlaceChecks(uint id : SV_DispatchThreadID) {
+    if (id < Count) { Checks[id] = float4(InArena(OnScreen[id]), 1); return; }
+    // behind them the camera, so it's known later what was in view
+    const Camera c = Cam[0];
+    const float4 rows[4] = {float4(c.right / c.tanX, c.shift.x), float4(c.up / c.tanY, c.shift.y), float4(c.forward, 0), float4(c.position, 0)};
+    if (id < Count + 4) Checks[id] = rows[id - Count];
+}
 
 [numthreads(1, 1, 1)]
 void ShareCamera() {
