@@ -110,7 +110,7 @@ void Starting(bool now) {
     if (now) std::ofstream(note) << "1"; else fs::remove(note, ec);
 }
 
-struct DepthUse { ID3D11Resource* resource; D3D11_TEXTURE2D_DESC desc; UINT draws; UINT most; };
+struct DepthUse { ID3D11Resource* resource; D3D11_TEXTURE2D_DESC desc; UINT draws; UINT most; ID3D11Resource* light; };
 struct Probe { ComPtr<ID3D11Buffer> staging; UINT slot = 0, size = 0, draw = 0; bool waiting = false; };
 
 struct State {
@@ -284,17 +284,18 @@ void DrawEffectsInner(bool beforeHud) {
     size_t best = SIZE_MAX; UINT most = 0;
     for (size_t i = 0; i < g.depths.size(); ++i) if (g.depths[i].most > most) { most = g.depths[i].most; best = i; }
     if (best == SIZE_MAX) return;
-    ComPtr<ID3D11Texture2D> depth, screen;
+    ComPtr<ID3D11Texture2D> depth, screen, light;
     if (g.saved && g.savedDraws == most && g.depths[best].draws < most) depth = g.saved;
     else if (FAILED(g.depths[best].resource->QueryInterface(IID_PPV_ARGS(&depth)))) return;
     if (FAILED(g.chain->GetBuffer(0, IID_PPV_ARGS(&screen)))) return;
+    if (g.depths[best].light) g.depths[best].light->QueryInterface(IID_PPV_ARGS(&light));
     if (!g.cameraFresh && g.camera.known) g.effects.Forget();
-    if (!g.effects.Render(g.context, screen.Get(), depth.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options)) {
+    if (!g.effects.Render(g.context, screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options)) {
         g.broken = true; Log("effects stopped: %s", g.effects.Error().c_str());
         return;
     }
-    if (++g.drawn == 1) Log("effects run: %ux%u, picture format %d, depth %ux%u format %d, %u draws, before the HUD: %s", g.width, g.height, g.format,
-                            g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, beforeHud ? "yes" : "no");
+    if (++g.drawn == 1) Log("effects run: %ux%u, picture format %d, depth %ux%u format %d, %u draws, light values: %s, before the HUD: %s", g.width, g.height, g.format,
+                            g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, g.effects.LightImage() ? "yes" : "no", beforeHud ? "yes" : "no");
     if (g.drawn == 100 || g.drawn % 1800 == 0) Log("effects take %.2f ms", g.effects.Milliseconds());
     if (g.capture && g.tracing) { Capture(screen.Get()); g.captured = true; }
 }
@@ -319,8 +320,16 @@ void Targets(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStenci
             // The scene can be drawn smaller than the window, with the same shape.
             const bool shape = desc.Height && g.height && desc.ArraySize == 1 && desc.Width * 2 >= g.width &&
                                std::abs(static_cast<float>(desc.Width) / desc.Height - static_cast<float>(g.width) / g.height) < 0.02f;
-            if (shape) { g.depths.push_back({resource.Get(), desc, 0, 0}); g.depth = g.depths.size() - 1; }
+            if (shape) { g.depths.push_back({resource.Get(), desc, 0, 0, nullptr}); g.depth = g.depths.size() - 1; }
         }
+    }
+    // The scene is first drawn with real light values, which can be brighter than white.
+    if (g.depth != SIZE_MAX && target && !g.onScreen && !g.depths[g.depth].light) {
+        ComPtr<ID3D11Texture2D> texture; D3D11_TEXTURE2D_DESC desc{};
+        if (SUCCEEDED(target.As(&texture))) texture->GetDesc(&desc);
+        if (desc.Width == g.depths[g.depth].desc.Width && desc.Height == g.depths[g.depth].desc.Height &&
+            (desc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT || desc.Format == DXGI_FORMAT_R11G11B10_FLOAT || desc.Format == DXGI_FORMAT_R32G32B32A32_FLOAT))
+            g.depths[g.depth].light = target.Get();
     }
     if (g.tracing) {
         D3D11_TEXTURE2D_DESC a{}, b{}; ComPtr<ID3D11Texture2D> t;

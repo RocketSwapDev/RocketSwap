@@ -8,12 +8,12 @@
 
 namespace offline {
 namespace {
-enum Shader { PrepareCamera, Distance, DistanceMsaa, Shrink, Normals, Bounce, Reflect, Settle, Blur, GlowDown, GlowUp,
+enum Shader { PrepareCamera, Distance, DistanceMsaa, Match, Shrink, Normals, Bounce, Reflect, Settle, Blur, GlowDown, GlowUp,
               Mood, Beams, Compose, Remember, Count };
 struct Code { const BYTE* data; size_t size; };
 const Code codes[Count] = {
 #define CODE(name) {g_##name, sizeof g_##name}
-    CODE(PrepareCamera), CODE(Distance), CODE(DistanceMsaa), CODE(Shrink), CODE(Normals), CODE(Bounce), CODE(Reflect), CODE(Settle),
+    CODE(PrepareCamera), CODE(Distance), CODE(DistanceMsaa), CODE(Match), CODE(Shrink), CODE(Normals), CODE(Bounce), CODE(Reflect), CODE(Settle),
     CODE(Blur), CODE(GlowDown), CODE(GlowUp), CODE(Mood), CODE(Beams), CODE(Compose), CODE(Remember)
 #undef CODE
 };
@@ -25,7 +25,7 @@ struct Constants {
     float saturation, contrast, exposure; UINT reset;
     float projection[4];
     UINT flipped, positionAt, blurStep, level;
-    UINT cameraAt, unused[3];
+    UINT cameraAt, scale, lightKnown, unused;
 };
 static_assert(sizeof(Constants) == 128);
 
@@ -137,17 +137,18 @@ bool Effects::Setup(ID3D11Device* device) {
         if (SUCCEEDED(hr)) hr = device->CreateQuery(&stamp, &timer.end);
     }
     if (FAILED(hr)) return Fail("The effects could not be set up", hr);
-    for (int i = 0; i < 2; ++i) if (!Make(device, cameras_[i], 64, 2) || !Make(device, mood_[i], 4, 1)) return false;
+    for (int i = 0; i < 2; ++i) if (!Make(device, cameras_[i], 64, 2) || !Make(device, mood_[i], 4, 1) || !Make(device, match_[i], 4, 1)) return false;
     device_ = device;
     return true;
 }
 
-bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, const D3D11_TEXTURE2D_DESC& depth) {
-    if (std::memcmp(&picture, &pictureDesc_, sizeof picture) == 0 && std::memcmp(&depth, &depthDesc_, sizeof depth) == 0) return true;
-    pictureDesc_ = {}; depthDesc_ = {}; reset_ = true;
+bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, const D3D11_TEXTURE2D_DESC& depth, UINT scale) {
+    if (std::memcmp(&picture, &pictureDesc_, sizeof picture) == 0 && std::memcmp(&depth, &depthDesc_, sizeof depth) == 0 && scale == scale_) return true;
+    pictureDesc_ = {}; depthDesc_ = {}; reset_ = true; scale_ = scale;
     DXGI_FORMAT family{}, plain{};
     if (!PictureFormats(picture.Format, family, plain) || picture.SampleDesc.Count != 1) return Fail("Unsupported picture format", picture.Format);
-    const UINT w = picture.Width, h = picture.Height, hw = (w + 1) / 2, hh = (h + 1) / 2;
+    const UINT w = picture.Width, h = picture.Height, hw = (w + scale - 1) / scale, hh = (h + scale - 1) / scale;
+    const UINT gw = (w + 1) / 2, gh = (h + 1) / 2;   // glow starts at half the size either way
     CD3D11_TEXTURE2D_DESC desc(family, w, h, 1, 1, D3D11_BIND_SHADER_RESOURCE);
     HRESULT hr = device->CreateTexture2D(&desc, nullptr, before_.ReleaseAndGetAddressOf());
     const CD3D11_SHADER_RESOURCE_VIEW_DESC read(D3D11_SRV_DIMENSION_TEXTURE2D, plain);
@@ -170,13 +171,13 @@ bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, 
     constexpr auto light = DXGI_FORMAT_R16G16B16A16_FLOAT; constexpr auto color = DXGI_FORMAT_R11G11B10_FLOAT;
     bool ok = Make(device, distance_, w, h, DXGI_FORMAT_R32_FLOAT) && Make(device, halfColor_, hw, hh, color) && Make(device, normal_, hw, hh, light) &&
               Make(device, rays_, hw, hh, light) && Make(device, mirrorRays_, hw, hh, light) && Make(device, cleanMirror_, hw, hh, light) &&
-              Make(device, average_, hw / 8, hh / 8, color) && Make(device, beams_, hw / 2, hh / 2, color);
+              Make(device, average_, gw / 8, gh / 8, color) && Make(device, beams_, gw / 2, gh / 2, color) && Make(device, small_, gw, gh, color);
     for (int i = 0; i < 2 && ok; ++i)
         ok = Make(device, halfDistance_[i], hw, hh, DXGI_FORMAT_R32_FLOAT) && Make(device, light_[i], hw, hh, light) && Make(device, mirror_[i], hw, hh, light) &&
              Make(device, age_[i], hw, hh, DXGI_FORMAT_R8_UNORM) && Make(device, mirrorAge_[i], hw, hh, DXGI_FORMAT_R8_UNORM) &&
              Make(device, clean_[i], hw, hh, light) && Make(device, memory_[i], hw, hh, color);
-    for (UINT i = 0; i < 6 && ok; ++i) ok = Make(device, glowDown_[i], hw >> (i + 1), hh >> (i + 1), color) && Make(device, glowUp_[i], hw >> (i + 1), hh >> (i + 1), color);
-    for (UINT i = 0; i < 5 && ok; ++i) ok = Make(device, averageDown_[i], hw >> (i + 1), hh >> (i + 1), color);
+    for (UINT i = 0; i < 6 && ok; ++i) ok = Make(device, glowDown_[i], gw >> (i + 1), gh >> (i + 1), color) && Make(device, glowUp_[i], gw >> (i + 1), gh >> (i + 1), color);
+    for (UINT i = 0; i < 5 && ok; ++i) ok = Make(device, averageDown_[i], gw >> (i + 1), gh >> (i + 1), color);
     if (!ok) return false;
     pictureDesc_ = picture; depthDesc_ = depth;
     return true;
@@ -197,11 +198,32 @@ void Effects::Run(ID3D11DeviceContext* context, int shader, UINT width, UINT hei
     context->Dispatch((width + 7) / 8, (height + 7) / 8, 1);
 }
 
-bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth,
+// The game's light values as a texture of ours. Without them the glow is guessed from the picture.
+bool Effects::CopyLight(ID3D11DeviceContext* context, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& picture) {
+    if (!light) return false;
+    D3D11_TEXTURE2D_DESC desc{}, have{}; light->GetDesc(&desc);
+    if (lightCopy_) lightCopy_->GetDesc(&have);
+    // only values that line up with the picture and can be brighter than white
+    if (desc.Width != picture.Width || desc.Height != picture.Height || desc.ArraySize != 1 ||
+        (desc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && desc.Format != DXGI_FORMAT_R11G11B10_FLOAT && desc.Format != DXGI_FORMAT_R32G32B32A32_FLOAT)) return false;
+    const UINT samples = desc.SampleDesc.Count;
+    if (have.Width != desc.Width || have.Height != desc.Height || have.Format != desc.Format) {
+        ComPtr<ID3D11Device> device; context->GetDevice(&device);
+        const CD3D11_TEXTURE2D_DESC copy(desc.Format, desc.Width, desc.Height, 1, 1, D3D11_BIND_SHADER_RESOURCE);
+        if (FAILED(device->CreateTexture2D(&copy, nullptr, lightCopy_.ReleaseAndGetAddressOf())) ||
+            FAILED(device->CreateShaderResourceView(lightCopy_.Get(), nullptr, lightView_.ReleaseAndGetAddressOf()))) { lightCopy_.Reset(); return false; }
+    }
+    if (samples > 1) context->ResolveSubresource(lightCopy_.Get(), 0, light, 0, desc.Format);
+    else context->CopySubresourceRegion(lightCopy_.Get(), 0, 0, 0, 0, light, 0, nullptr);
+    return true;
+}
+
+bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
                      ID3D11Buffer* camera, const CameraSource& source, const Options& options) {
     ComPtr<ID3D11Device> device; context->GetDevice(&device);
     D3D11_TEXTURE2D_DESC pictureDesc{}, depthDesc{}; picture->GetDesc(&pictureDesc); depth->GetDesc(&depthDesc);
-    if (!Setup(device.Get()) || !Resize(device.Get(), pictureDesc, depthDesc)) return false;
+    const UINT scale = 2;
+    if (!Setup(device.Get()) || !Resize(device.Get(), pictureDesc, depthDesc, scale)) return false;
 
     const bool known = source.known && camera;
     if (known && cameraBuffer_.Get() != camera) {
@@ -237,6 +259,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
 
     context->CopyResource(before_.Get(), picture);
     context->CopyResource(depthCopy_.Get(), depth);
+    const bool lit = CopyLight(context, sceneLight, pictureDesc);
     ID3D11Buffer* constants = constants_.Get(); context->CSSetConstantBuffers(0, 1, &constants);
     ID3D11SamplerState* samplers[2] = {linear_.Get(), point_.Get()}; context->CSSetSamplers(0, 2, samplers);
 
@@ -252,13 +275,15 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     c.saturation = options.saturation; c.contrast = options.contrast; c.exposure = options.exposure; c.reset = reset_;
     c.projection[0] = source.tanX; c.projection[1] = source.tanY; c.projection[2] = source.scale; c.projection[3] = source.offset;
     c.flipped = source.flipped; c.positionAt = source.position; c.cameraAt = source.at;
+    c.scale = scale; c.lightKnown = lit;
     const auto set = [&] { std::memcpy(constant_, &c, sizeof c); };
     set();
 
     auto* cam = cameras_[now].view.Get(); auto* z = halfDistance_[now].view.Get(); auto* n = normal_.view.Get();
     Run(context, PrepareCamera, 1, 1, {known ? cameraView_.Get() : nullptr, cameras_[last].view.Get()}, {cameras_[now].write.Get()});
     Run(context, depthDesc.SampleDesc.Count > 1 ? DistanceMsaa : Distance, w, h, {cam, depthView_.Get()}, {distance_.write.Get()});
-    Run(context, Shrink, hw, hh, {cam, distance_.view.Get(), beforeView_.Get()}, {halfDistance_[now].write.Get(), halfColor_.write.Get()});
+    if (lit) Run(context, Match, 1, 1, {cam, nullptr, beforeView_.Get(), lightView_.Get(), match_[last].view.Get()}, {match_[now].write.Get()});
+    Run(context, Shrink, hw, hh, {cam, distance_.view.Get(), beforeView_.Get(), lit ? lightView_.Get() : nullptr, lit ? match_[now].view.Get() : nullptr}, {halfDistance_[now].write.Get(), halfColor_.write.Get()});
     Run(context, Normals, hw, hh, {cam, distance_.view.Get()}, {normal_.write.Get()});
     Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
     Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get()}, {mirrorRays_.write.Get()});
@@ -275,7 +300,13 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     c.blurStep = 1; set();
     Run(context, Blur, hw, hh, {cam, z, n, mirror_[now].view.Get()}, {cleanMirror_.write.Get()});
 
-    from = halfColor_.view.Get();
+    auto* color = halfColor_.view.Get();
+    if (scale == 1) {
+        c.level = 9; set();
+        Run(context, GlowDown, small_.width, small_.height, {cam, color}, {small_.write.Get()});
+        color = small_.view.Get();
+    }
+    from = color;
     for (UINT i = 0; i < 6; ++i) {
         c.level = i; set();
         Run(context, GlowDown, glowDown_[i].width, glowDown_[i].height, {cam, from, nullptr, z}, {glowDown_[i].write.Get()});
@@ -288,7 +319,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
         from = glowUp_[i].view.Get();
     }
     c.level = 1; set();
-    from = halfColor_.view.Get();
+    from = color;
     for (auto& level : averageDown_) {
         Run(context, GlowDown, level.width, level.height, {cam, from}, {level.write.Get()});
         from = level.view.Get();

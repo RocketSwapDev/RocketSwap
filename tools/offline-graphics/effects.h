@@ -31,12 +31,14 @@ bool FindCamera(const float* data, size_t floats, float aspect, CameraSource& fo
 
 class Effects {
 public:
-    bool Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth,
+    // sceneLight: the game's light values from before its film look, or null when it isn't known.
+    bool Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
                 ID3D11Buffer* camera, const CameraSource& source, const Options& options);
     void Forget() { reset_ = true; }
     const std::string& Error() const { return error_; }
     float Milliseconds() const { return milliseconds_; }
     ID3D11Texture2D* PictureBefore() const { return before_.Get(); }
+    ID3D11Texture2D* LightImage() const { return lightCopy_.Get(); }
     ID3D11Texture2D* DistanceImage() const { return distance_.texture.Get(); }
 
 private:
@@ -46,7 +48,8 @@ private:
     };
     struct List { ComPtr<ID3D11Buffer> buffer; ComPtr<ID3D11ShaderResourceView> view; ComPtr<ID3D11UnorderedAccessView> write; };
     bool Setup(ID3D11Device* device);
-    bool Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, const D3D11_TEXTURE2D_DESC& depth);
+    bool Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, const D3D11_TEXTURE2D_DESC& depth, UINT scale);
+    bool CopyLight(ID3D11DeviceContext* context, ID3D11Texture2D* light, const D3D11_TEXTURE2D_DESC& picture);
     bool Make(ID3D11Device* device, Image& image, UINT width, UINT height, DXGI_FORMAT format);
     bool Make(ID3D11Device* device, List& list, UINT stride, UINT count);
     void Run(ID3D11DeviceContext* context, int shader, UINT width, UINT height,
@@ -54,16 +57,17 @@ private:
     bool Fail(const char* what, HRESULT code);
 
     ComPtr<ID3D11Device> device_;
-    std::array<ComPtr<ID3D11ComputeShader>, 19> shaders_;
+    std::array<ComPtr<ID3D11ComputeShader>, 20> shaders_;
     ComPtr<ID3D11Buffer> constants_;
     ComPtr<ID3D11SamplerState> linear_, point_;
-    ComPtr<ID3D11Texture2D> before_, depthCopy_, result_;
-    ComPtr<ID3D11ShaderResourceView> beforeView_, depthView_, cameraView_;
+    ComPtr<ID3D11Texture2D> before_, depthCopy_, lightCopy_, result_;
+    ComPtr<ID3D11ShaderResourceView> beforeView_, depthView_, lightView_, cameraView_;
     ComPtr<ID3D11UnorderedAccessView> resultWrite_;
     ComPtr<ID3D11Buffer> cameraBuffer_;
     Image distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, light_[2], mirror_[2], age_[2], mirrorAge_[2];
-    Image clean_[2], cleanMirror_, memory_[2], glowDown_[6], glowUp_[6], averageDown_[5], average_, beams_;
-    List cameras_[2], mood_[2];
+    Image clean_[2], cleanMirror_, memory_[2], glowDown_[6], glowUp_[6], averageDown_[5], average_, beams_, small_;
+    List cameras_[2], mood_[2], match_[2];
+    UINT scale_ = 0;
     D3D11_TEXTURE2D_DESC pictureDesc_{}, depthDesc_{};
     uint32_t constant_[32]{};
     uint64_t frame_ = 0;
