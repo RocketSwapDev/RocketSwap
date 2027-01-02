@@ -119,7 +119,7 @@ bool RayTracer::Start(ID3D11DeviceContext* context, bool rays, std::string& why)
         D3D12_COMPUTE_PIPELINE_STATE_DESC desc{}; desc.pRootSignature = layout_.Get(); desc.CS = {codes[i].data, codes[i].size};
         hr = tracer_->CreateComputePipelineState(&desc, IID_PPV_ARGS(&steps_[i]));
     }
-    const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 11, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
+    const D3D12_DESCRIPTOR_HEAP_DESC views{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 13, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE};
     if (SUCCEEDED(hr)) hr = tracer_->CreateDescriptorHeap(&views, IID_PPV_ARGS(&views_));
     if (FAILED(hr)) { why = "the ray tracing shaders could not be created"; return Fail("No shaders", hr); }
 
@@ -192,9 +192,9 @@ void RayTracer::Stop() {
     if (queue_ && fence12_ && value_) WaitFor(value_);
     if (event_) CloseHandle(event_);
     event_ = nullptr; ready_ = tracing_ = false; context_ = nullptr; list_ = nullptr;
-    meshes_.clear(); movers_.clear(); moversBefore_.clear(); moves_.clear(); builds_.clear(); free_.clear(); shapes_.clear(); movingShape_ = {};
+    meshes_.clear(); movers_.clear(); moversBefore_.clear(); moves_.clear(); builds_.clear(); free_.clear(); shapes_.clear(); spare_.clear(); movingShape_ = {};
     for (auto& l : lists_) l = {};
-    for (auto* s : {&corners_, &camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &light_, &mirror_}) *s = {};
+    for (auto* s : {&corners_, &camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &light_, &mirror_, &polish_, &reach_}) *s = {};
     for (auto& s : steps_) s.Reset();
     for (auto& a : allocators_) a.Reset();
     pool_.Reset(); cells_.Reset(); mean_.Reset(); sky_.Reset(); scratch_.Reset(); scene_.Reset(); settings_.Reset(); instances_.Reset(); votes_.Reset(); noVotes_.Reset(); votesBack_.Reset(); clock_.Reset(); times_.Reset(); milliseconds_ = 0;
@@ -208,15 +208,15 @@ void RayTracer::Stop() {
 void RayTracer::Forget() {
     if (!ready_ || meshes_.empty()) return;
     WaitFor(value_);
-    movers_.clear(); moversBefore_.clear(); meshes_.clear(); builds_.clear(); moves_.clear(); shapes_.clear();
+    movers_.clear(); moversBefore_.clear(); meshes_.clear(); builds_.clear(); moves_.clear(); shapes_.clear(); spare_.clear();
     for (auto& l : lists_) { l.waiting = false; l.checks.clear(); }
     free_ = {{kMovingCorners, kPoolCorners - kMovingCorners}}; numbers_.clear(); nextNumber_ = 1;
     freshLow_ = 0; freshHigh_ = kFreshCorners; keptCount_ = strange_ = wrong_ = seen_ = unknown_ = 0; resetMemory_ = true; forgot_ = frame_;
 }
 
 void RayTracer::Skip() {
+    if (!ready_ || (!freshLow_ && freshHigh_ == kFreshCorners && (!list_ || list_->checks.empty()))) return;      // used already
     moversBefore_.clear(); movers_.clear();
-    if (!ready_ || (!freshLow_ && freshHigh_ == kFreshCorners && (!list_ || list_->checks.empty()))) return;
     if (list_) {
         for (const auto& c : list_->checks) if (c.at != kNone) if (const auto m = meshes_.find(c.mesh); m != meshes_.end()) Give(c.at, m->second.corners);
         list_->checks.clear();
@@ -230,10 +230,11 @@ bool RayTracer::Resize(UINT width, UINT height) {
     width_ = width; height_ = height; resetMemory_ = true;
     constexpr auto light = DXGI_FORMAT_R16G16B16A16_FLOAT, color = DXGI_FORMAT_R11G11B10_FLOAT, one = DXGI_FORMAT_R32_FLOAT;
     if (!Make(distance_, width, height, one) || !Make(oldDistance_, width, height, one) || !Make(normal_, width, height, light) || !Make(oldNormal_, width, height, light) ||
-        !Make(color_, width, height, color) || !Make(oldColor_, width, height, color) || !Make(light_, width, height, light) || !Make(mirror_, width, height, light)) return false;
+        !Make(color_, width, height, color) || !Make(oldColor_, width, height, color) || !Make(light_, width, height, light) || !Make(mirror_, width, height, light) ||
+        !Make(polish_, width, height, light) || !Make(reach_, width, height, DXGI_FORMAT_R16_FLOAT)) return false;
     auto at = views_->GetCPUDescriptorHandleForHeapStart(); const UINT step = tracer_->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    for (const auto* s : {&camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &corners_}) { tracer_->CreateShaderResourceView(s->other.Get(), nullptr, at); at.ptr += step; }
-    for (auto* r : {light_.other.Get(), mirror_.other.Get(), sky_.Get()}) { tracer_->CreateUnorderedAccessView(r, nullptr, nullptr, at); at.ptr += step; }
+    for (const auto* s : {&camera_, &distance_, &normal_, &color_, &oldDistance_, &oldNormal_, &oldColor_, &corners_, &polish_}) { tracer_->CreateShaderResourceView(s->other.Get(), nullptr, at); at.ptr += step; }
+    for (auto* r : {light_.other.Get(), mirror_.other.Get(), sky_.Get(), reach_.other.Get()}) { tracer_->CreateUnorderedAccessView(r, nullptr, nullptr, at); at.ptr += step; }
     return true;
 }
 
@@ -411,6 +412,7 @@ void RayTracer::ReadChecks() {
 }
 
 void RayTracer::Drop(Mesh& mesh, size_t at) {
+    if (mesh.kept[at].shape) spare_.insert({mesh.kept[at].room, {mesh.kept[at].shape, frame_}});
     Give(mesh.kept[at].at, mesh.corners); numbers_.push_back(mesh.kept[at].number); --keptCount_;
     mesh.kept.erase(mesh.kept.begin() + static_cast<ptrdiff_t>(at));
 }
@@ -421,6 +423,8 @@ void RayTracer::Judge(const UINT* votes) {
     for (auto& [key, mesh] : meshes_) {
         for (size_t i = 0; i < mesh.kept.size();) {
             Kept& k = mesh.kept[i++];
+            // Drawn in one place once and never again: smoke, sparks and other things that come and go.
+            if (k.group == Group::Unknown && !k.seen && frame_ > k.since + (k.steady ? 1200 : 240)) { Drop(mesh, --i); continue; }
             const float good = static_cast<float>(votes[k.number * 2]), bad = static_cast<float>(votes[k.number * 2 + 1]);
             if (good + bad == 0.0f || frame_ < k.since + kFrames + 2) continue;
             if (k.group != Group::Unknown) { trusted += good; denied += bad; }
@@ -437,7 +441,7 @@ void RayTracer::Judge(const UINT* votes) {
 }
 
 // ---------------------------------------------------------------- tracing
-D3D12_GPU_VIRTUAL_ADDRESS RayTracer::Shape(ID3D12GraphicsCommandList4* list, UINT at, UINT corners, Block* fixed, UINT64& scratchUsed) {
+D3D12_GPU_VIRTUAL_ADDRESS RayTracer::Shape(ID3D12GraphicsCommandList4* list, UINT at, UINT corners, Block* fixed, UINT64& scratchUsed, UINT64* room) {
     D3D12_RAYTRACING_GEOMETRY_DESC geometry{}; geometry.Type = D3D12_RAYTRACING_GEOMETRY_TYPE_TRIANGLES;
     geometry.Flags = D3D12_RAYTRACING_GEOMETRY_FLAG_OPAQUE;
     geometry.Triangles.VertexFormat = DXGI_FORMAT_R32G32B32_FLOAT; geometry.Triangles.VertexCount = corners;
@@ -449,8 +453,13 @@ D3D12_GPU_VIRTUAL_ADDRESS RayTracer::Shape(ID3D12GraphicsCommandList4* list, UIN
     D3D12_RAYTRACING_ACCELERATION_STRUCTURE_PREBUILD_INFO need{}; tracer_->GetRaytracingAccelerationStructurePrebuildInfo(&build.Inputs, &need);
     const UINT64 size = (need.ResultDataMaxSizeInBytes + 255) & ~255ull, work = (need.ScratchDataSizeInBytes + 255) & ~255ull;
     if (!scratch_ || scratchUsed + work > scratch_->GetDesc().Width) return 0;
-    Block* block = fixed;
-    if (fixed) { fixed->used = 0; if (fixed->size < size) return 0; }
+    Block* block = fixed; D3D12_GPU_VIRTUAL_ADDRESS again = 0;
+    if (!fixed) for (auto i = spare_.lower_bound(size); i != spare_.end() && i->first <= size * 2; ++i) {
+        if (frame_ <= i->second.since + kFrames + 1) continue;           // the graphics card may still read it
+        again = i->second.at; *room = i->first; spare_.erase(i); break;
+    }
+    if (again) {}
+    else if (fixed) { fixed->used = 0; if (fixed->size < size) return 0; }
     else {
         if (shapes_.empty() || shapes_.back().used + size > shapes_.back().size) {
             Block made; made.size = std::max<UINT64>(size, 64ull << 20);
@@ -458,11 +467,12 @@ D3D12_GPU_VIRTUAL_ADDRESS RayTracer::Shape(ID3D12GraphicsCommandList4* list, UIN
             if (!made.buffer) return 0;
             shapes_.push_back(std::move(made));
         }
-        block = &shapes_.back();
+        block = &shapes_.back(); *room = size;
     }
-    build.DestAccelerationStructureData = block->buffer->GetGPUVirtualAddress() + block->used;
+    build.DestAccelerationStructureData = again ? again : block->buffer->GetGPUVirtualAddress() + block->used;
     build.ScratchAccelerationStructureData = scratch_->GetGPUVirtualAddress() + scratchUsed;
-    block->used += size; scratchUsed += work;
+    if (!again) block->used += size;
+    scratchUsed += work;
     list->BuildRaytracingAccelerationStructure(&build, 0, nullptr);
     return build.DestAccelerationStructureData;
 }
@@ -512,6 +522,7 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
     context_->CopyResource(oldDistance_.texture.Get(), distance_.texture.Get()); context_->CopyResource(oldNormal_.texture.Get(), normal_.texture.Get());
     context_->CopyResource(oldColor_.texture.Get(), images.remembered);
     context_->CopyResource(distance_.texture.Get(), images.distance); context_->CopyResource(normal_.texture.Get(), images.normal); context_->CopyResource(color_.texture.Get(), images.color);
+    context_->CopyResource(polish_.texture.Get(), images.polish);
     context4_->Signal(fence_.Get(), ++value_); context_->Flush();
 
     // On the device that traces.
@@ -548,7 +559,7 @@ bool RayTracer::Trace(ID3D11ShaderResourceView* cameras, const Images& images, U
         const auto m = meshes_.find(builds_[built].mesh);
         if (m == meshes_.end()) continue;
         for (auto& k : m->second.kept) if (k.at == builds_[built].at && !k.shape) {
-            k.shape = Shape(list, k.at, m->second.corners, nullptr, work); corners += m->second.corners;
+            k.shape = Shape(list, k.at, m->second.corners, nullptr, work, &k.room); corners += m->second.corners;
             break;
         }
         if (!error_.empty()) { commands_->Close(); return false; }

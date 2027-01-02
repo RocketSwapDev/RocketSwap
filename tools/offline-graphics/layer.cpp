@@ -136,6 +136,7 @@ struct State {
     Effects effects;
     RayTracer tracer; bool rays = false, rayTried = false, tracerBroken = false, inLight = false; ULONGLONG lastScene = 0;   // rays: picked when the game started
     Options options; Reduced reduced;
+    Surfaces surfaces; bool noSurfaces = false, surfacesKnown = false;
     fs::file_time_type optionsTime{};
     ComPtr<ID3D11Texture2D> saved; UINT savedDraws = 0;     // depth from before the game cleared it
     CameraSource camera; UINT cameraSlot = 0, cameraDraw = 0, cameraMisses = 0;
@@ -219,6 +220,7 @@ void Capture(ID3D11Texture2D* screen) {
     SYSTEMTIME t{}; GetLocalTime(&t); wchar_t name[40]; swprintf_s(name, L"capture-%02u%02u%02u", t.wHour, t.wMinute, t.wSecond);
     const auto folder = Folder() / name; std::error_code ec; fs::create_directories(folder, ec);
     Save(folder / L"before.raw", g.effects.PictureBefore()); Save(folder / L"after.raw", screen); Save(folder / L"distance.raw", g.effects.DistanceImage());
+    Save(folder / L"shine.raw", g.effects.ShineImage()); Save(folder / L"fake.raw", g.effects.FakeImage()); Save(folder / L"mirror.raw", g.effects.MirrorImage());
     Save(folder / L"light.raw", g.effects.LightImage());
     std::ofstream(folder / L"frame.txt") << g.trace;
     std::ofstream info(folder / L"info.txt");
@@ -347,8 +349,7 @@ void DrawSmall(const RayTracer::Call& call) {
         const D3D11_VIEWPORT part{0, 0, static_cast<float>(s.width), static_cast<float>(s.height), 0, 1};
         D3D11_VIEWPORT views[16]{}; UINT count = 16; c->RSGetViewports(&count, views);
         c->OMSetRenderTargets(1, s.target.GetAddressOf(), nullptr); c->RSSetViewports(1, &part);
-        if (call.indexed) { if (call.instances) c->DrawIndexedInstanced(call.count, call.instances, call.start, call.base, call.firstInstance); else c->DrawIndexed(call.count, call.start, call.base); }
-        else if (call.instances) c->DrawInstanced(call.count, call.instances, call.start, call.firstInstance); else c->Draw(call.count, call.start);
+        call.Repeat(c);
         c->OMSetRenderTargets(8, before, depth.Get()); c->RSSetViewports(count, views);
         s.picture = true;
     }
@@ -389,7 +390,10 @@ void DrawEffectsInner(bool beforeHud) {
         if (!g.reduced.picture) return;             // one picture without effects, the next one knows better
         drawing.window = screen.Get();
     }
-    if (!g.effects.Render(g.context, g.reduced.on ? g.reduced.image.Get() : screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, &g.tracer, drawing)) {
+    Surfaces::Images surfaces{};
+    const bool known = !g.noSurfaces && g.surfaces.Finish(g.context, g.depths[best].desc.Width, g.depths[best].desc.Height, surfaces);
+    if (known != g.surfacesKnown) { g.surfacesKnown = known; Log(known ? "the materials say what reflects, %u things do" : "the materials say nothing (%u): %s", g.surfaces.Measured(), g.surfaces.Error().c_str()); }
+    if (!g.effects.Render(g.context, g.reduced.on ? g.reduced.image.Get() : screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, &g.tracer, drawing, known ? &surfaces : nullptr)) {
         g.broken = true; Log("effects stopped: %s", g.effects.Error().c_str());
         return;
     }
@@ -408,7 +412,7 @@ void DrawEffects(bool beforeHud) {
 }
 
 void Targets(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) {
-    g.onScreen = g.inLight = false; g.depth = SIZE_MAX;
+    g.onScreen = g.inLight = false; g.depth = SIZE_MAX; g.surfaces.Targets();
     ComPtr<ID3D11Resource> target;
     if (count && count <= 8 && views && views[0]) { views[0]->GetResource(&target); g.onScreen = target.Get() == g.screen; }
     if (depth) {
@@ -467,6 +471,14 @@ void Collect(const RayTracer::Call& call) {
     g.inside = false;
 }
 
+// Looks at what the game draws with, before and after a draw of the scene. A mistake in there only ends the reflections by material.
+void Material(const RayTracer::Call* drawn) {
+    g.inside = true;
+    __try { if (drawn) g.surfaces.After(g.context, *drawn); else g.surfaces.Before(g.context); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { g.noSurfaces = true; g.surfaces.Targets(); Log("materials stopped after error 0x%08lx", GetExceptionCode()); }
+    g.inside = false;
+}
+
 void BeforeDraw(const RayTracer::Call& call) {
     const UINT count = call.count;
     if (g.tracing) ++g.traceDraws;
@@ -486,6 +498,7 @@ void BeforeDraw(const RayTracer::Call& call) {
         if (g.sceneDraws == g.cameraDraw) Measure();
         if (g.tracer.Ready() && g.inLight && g.camera.known && !g.finished && !g.compare && !g.tracerBroken && g.options.enabled) Collect(call);
         if (g.reduced.on) Shift(!CoversAll(count) && g.reduced.view.Width == static_cast<float>(g.reduced.width));
+        if (g.inLight && !g.noSurfaces && !g.finished && !g.compare && !g.broken && g.options.enabled) Material(nullptr);
     } else if (g.reduced.moved) {
         Shift(false);
     }
@@ -511,7 +524,7 @@ void FindWindowOf(ID3D11DeviceContext* context, UINT count, ID3D11RenderTargetVi
     if (g.context) Log("the game draws with another device now");
     g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0; g.depths.clear();
     g.saved.Reset(); g.cameraNow.Reset(); g.cameraFresh = false; for (auto& probe : g.probes) probe = {};   // they belong to the other device
-    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false; g.reduced = {};
+    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false; g.reduced = {}; g.surfaces = {};
 }
 
 void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
@@ -549,10 +562,17 @@ void STDMETHODCALLTYPE ClearDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView
     }
     Real<ClearDepthFn>(c, 53)(c, d, flags, depth, stencil);
 }
-void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c, UINT n, UINT s) { if (Mine(c)) BeforeDraw({n, 0, s, 0, 0, false}); Real<DrawFn>(c, 13)(c, n, s); }
-void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b) { if (Mine(c)) BeforeDraw({n, 0, s, b, 0, true}); Real<DrawIndexedFn>(c, 12)(c, n, s, b); }
-void STDMETHODCALLTYPE DrawInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, UINT f) { if (Mine(c)) BeforeDraw({n, i, s, 0, f, false}); Real<DrawInstancedFn>(c, 21)(c, n, i, s, f); }
-void STDMETHODCALLTYPE DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, INT b, UINT f) { if (Mine(c)) BeforeDraw({n, i, s, b, f, true}); Real<DrawIndexedInstancedFn>(c, 20)(c, n, i, s, b, f); }
+// Around each of the game's draws.
+template <class T> void Around(ID3D11DeviceContext* c, const RayTracer::Call& call, T draw) {
+    const bool mine = Mine(c);
+    if (mine) BeforeDraw(call);
+    draw();
+    if (mine && g.surfaces.Again()) Material(&call);
+}
+void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c, UINT n, UINT s) { Around(c, {n, 0, s, 0, 0, false}, [&] { Real<DrawFn>(c, 13)(c, n, s); }); }
+void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b) { Around(c, {n, 0, s, b, 0, true}, [&] { Real<DrawIndexedFn>(c, 12)(c, n, s, b); }); }
+void STDMETHODCALLTYPE DrawInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, UINT f) { Around(c, {n, i, s, 0, f, false}, [&] { Real<DrawInstancedFn>(c, 21)(c, n, i, s, f); }); }
+void STDMETHODCALLTYPE DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, INT b, UINT f) { Around(c, {n, i, s, b, f, true}, [&] { Real<DrawIndexedInstancedFn>(c, 20)(c, n, i, s, b, f); }); }
 
 // Small jumps to the same slot of the real table, for everything that is not watched.
 constexpr int slots = 256;
@@ -585,18 +605,24 @@ void** OwnTable(void* object) {
     return table;
 }
 
-// Ray tracing needs to know the game's vertex shaders from the start.
+// Ray tracing needs to know the game's vertex shaders from the start, and the reflections its pixel shaders.
 HRESULT STDMETHODCALLTYPE MakeVertexShader(ID3D11Device* d, const void* code, SIZE_T size, ID3D11ClassLinkage* l, ID3D11DeviceChild** out) {
     const HRESULT hr = Real<MakeShaderFn>(d, 12)(d, code, size, l, out);
     if (SUCCEEDED(hr) && out) RayTracer::Remember(*out, code, size);
     return hr;
 }
+HRESULT STDMETHODCALLTYPE MakePixelShader(ID3D11Device* d, const void* code, SIZE_T size, ID3D11ClassLinkage* l, ID3D11DeviceChild** out) {
+    const HRESULT hr = Real<MakeShaderFn>(d, 15)(d, code, size, l, out);
+    if (SUCCEEDED(hr) && out) Surfaces::Remember(*out, code, size);
+    return hr;
+}
 void HookDevice(ID3D11Device* device) {
     void*** object = reinterpret_cast<void***>(device);
-    if ((*object)[12] == reinterpret_cast<void*>(&MakeVertexShader)) return;
+    if ((*object)[15] == reinterpret_cast<void*>(&MakePixelShader)) return;
     auto** table = OwnTable(object);
     if (!table) { g.rays = false; return; }
-    table[12] = reinterpret_cast<void*>(&MakeVertexShader);
+    if (g.rays || g.options.upscale) table[12] = reinterpret_cast<void*>(&MakeVertexShader);
+    table[15] = reinterpret_cast<void*>(&MakePixelShader);
     InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
 }
 
@@ -660,7 +686,7 @@ void BeforePresent(IDXGISwapChain* chain) {
         if (at != g.pictureAt && ++g.moved <= 20) Log("the picture is screen draw %u of %u", at, g.screenDraws);
         g.pictureAt = at;
     }
-    g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0;
+    g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0; g.surfaces.Begin();
     ReadProbes(); Keys();
     if (++g.frame % 60 == 1) ReadOptions();
     if (g.frame == 120) Starting(false);
@@ -701,7 +727,7 @@ void Attach(ID3D11Device* device) {
     __try {
         static bool hooked = false;
         if (!hooked) { hooked = true; Log("RocketSwap Offline Graphics, game started without anti-cheat"); Starting(true); ReadOptions(); g.rays = g.options.quality >= 3; }
-        if (g.rays || g.options.upscale) HookDevice(device);
+        HookDevice(device);
         ID3D11DeviceContext* context = nullptr; device->GetImmediateContext(&context);
         // Overlays make devices too. Which one is the game's shows when it draws into a window.
         if (context) { if (!HookContext(context)) Log("the game's drawing could not be watched"); context->Release(); }

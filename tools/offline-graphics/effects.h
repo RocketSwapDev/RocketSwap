@@ -7,6 +7,7 @@
 #include <string>
 
 #include "raytrace.h"
+#include "surface.h"
 
 namespace offline {
 using Microsoft::WRL::ComPtr;
@@ -44,13 +45,16 @@ class Effects {
 public:
     // sceneLight: the game's light values from before its film look, or null when it isn't known.
     bool Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
-                ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr, const Drawing& drawing = {});
+                ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr, const Drawing& drawing = {}, const Surfaces::Images* surfaces = nullptr);
     void Forget() { reset_ = true; }
     const std::string& Error() const { return error_; }
     float Milliseconds() const { return milliseconds_; }
     ID3D11Texture2D* PictureBefore() const { return before_.Get(); }
     ID3D11Texture2D* LightImage() const { return lightCopy_.Get(); }
     ID3D11Texture2D* DistanceImage() const { return distance_.texture.Get(); }
+    ID3D11Texture2D* ShineImage() const { return shine_.texture.Get(); }
+    ID3D11Texture2D* FakeImage() const { return fake_.texture.Get(); }
+    ID3D11Texture2D* MirrorImage() const { return cleanMirror_.texture.Get(); }
 
 private:
     struct Image {
@@ -69,7 +73,7 @@ private:
     bool Fail(const char* what, HRESULT code);
 
     ComPtr<ID3D11Device> device_;
-    std::array<ComPtr<ID3D11ComputeShader>, 24> shaders_;
+    std::array<ComPtr<ID3D11ComputeShader>, 32> shaders_;
     ComPtr<ID3D11Buffer> constants_;
     ComPtr<ID3D11SamplerState> linear_, point_;
     ComPtr<ID3D11Texture2D> before_, depthCopy_, lightCopy_, result_;
@@ -78,12 +82,12 @@ private:
     ComPtr<ID3D11Texture2D> window_; Image big_[2]; D3D11_TEXTURE2D_DESC windowDesc_{}; bool bigReset_ = true;
     ComPtr<ID3D11Buffer> cameraBuffer_;
     ComPtr<ID3D11RenderTargetView> movesTarget_;
-    Image moves_, distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, merged_, light_[2], mirror_[2], age_[2], mirrorAge_[2];
+    Image moves_, distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, merged_, light_[2], mirror_[2], age_[2], mirrorAge_[2], shine_, fake_, polish_, reach_;
     Image clean_[2], cleanMirror_, memory_[2], glowDown_[6], glowUp_[6], averageDown_[5], average_, beams_, small_;
     List cameras_[2], mood_[2], match_[2];
     UINT scale_ = 0;
     D3D11_TEXTURE2D_DESC pictureDesc_{}, depthDesc_{};
-    uint32_t constant_[40]{};
+    uint32_t constant_[44]{};
     uint64_t frame_ = 0;
     bool reset_ = true;
     std::string error_;

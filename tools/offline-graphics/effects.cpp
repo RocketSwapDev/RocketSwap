@@ -8,13 +8,13 @@
 
 namespace offline {
 namespace {
-enum Shader { PrepareCamera, Distance, DistanceMsaa, Match, Shrink, Normals, Bounce, Merge, Reflect, Settle, Blur, GlowDown, GlowUp,
+enum Shader { PrepareCamera, Distance, DistanceMsaa, Match, Shrink, Normals, Surface, Polish, Bounce, Merge, Reflect, Settle, SettleMirror, Blur, BlurMirror, GlowDown, GlowUp,
               Mood, Beams, Compose, Remember, Upscale, Finish, Count };
 struct Code { const BYTE* data; size_t size; };
 const Code codes[Count] = {
 #define CODE(name) {g_##name, sizeof g_##name}
-    CODE(PrepareCamera), CODE(Distance), CODE(DistanceMsaa), CODE(Match), CODE(Shrink), CODE(Normals), CODE(Bounce), CODE(Merge), CODE(Reflect), CODE(Settle),
-    CODE(Blur), CODE(GlowDown), CODE(GlowUp), CODE(Mood), CODE(Beams), CODE(Compose), CODE(Remember), CODE(Upscale), CODE(Finish)
+    CODE(PrepareCamera), CODE(Distance), CODE(DistanceMsaa), CODE(Match), CODE(Shrink), CODE(Normals), CODE(Surface), CODE(Polish), CODE(Bounce), CODE(Merge), CODE(Reflect), CODE(Settle), CODE(SettleMirror),
+    CODE(Blur), CODE(BlurMirror), CODE(GlowDown), CODE(GlowUp), CODE(Mood), CODE(Beams), CODE(Compose), CODE(Remember), CODE(Upscale), CODE(Finish)
 #undef CODE
 };
 struct Constants {
@@ -27,9 +27,10 @@ struct Constants {
     UINT flipped, positionAt, blurStep, level;
     UINT cameraAt, scale, lightKnown, moved;
     float shift[2], depthPart[2];
-    UINT out[2], upscaled, spare;
+    UINT out[2], upscaled, surfaceKnown;
+    UINT traced, spare[3];
 };
-static_assert(sizeof(Constants) == 160);
+static_assert(sizeof(Constants) == 176);
 
 // The family, the format to read it with and the format to write it with.
 bool PictureFormats(DXGI_FORMAT format, DXGI_FORMAT& family, DXGI_FORMAT& plain) {
@@ -182,6 +183,7 @@ bool Effects::Resize(ID3D11Device* device, const D3D11_TEXTURE2D_DESC& picture, 
     if (FAILED(hr)) return Fail("An image could not be created", hr);
     bool ok = Make(device, distance_, w, h, DXGI_FORMAT_R32_FLOAT) && Make(device, halfColor_, hw, hh, color) && Make(device, normal_, hw, hh, light) &&
               Make(device, rays_, hw, hh, light) && Make(device, merged_, hw, hh, light) && Make(device, mirrorRays_, hw, hh, light) && Make(device, cleanMirror_, hw, hh, light) &&
+              Make(device, shine_, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) && Make(device, fake_, w, h, DXGI_FORMAT_R8G8B8A8_UNORM) && Make(device, polish_, hw, hh, light) && Make(device, reach_, hw, hh, DXGI_FORMAT_R16_FLOAT) &&
               Make(device, average_, gw / 8, gh / 8, color) && Make(device, beams_, gw / 2, gh / 2, color) && Make(device, small_, gw, gh, color);
     for (int i = 0; i < 2 && ok; ++i)
         ok = Make(device, halfDistance_[i], hw, hh, DXGI_FORMAT_R32_FLOAT) && Make(device, light_[i], hw, hh, light) && Make(device, mirror_[i], hw, hh, light) &&
@@ -216,9 +218,9 @@ void Effects::Run(ID3D11DeviceContext* context, int shader, UINT width, UINT hei
     if (SUCCEEDED(context->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
         std::memcpy(map.pData, constant_, sizeof(Constants)); context->Unmap(constants_.Get(), 0);
     }
-    ID3D11ShaderResourceView* noViews[12]{}; ID3D11UnorderedAccessView* noWrites[2]{};
+    ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* noWrites[2]{};
     context->CSSetUnorderedAccessViews(0, 2, noWrites, nullptr);
-    context->CSSetShaderResources(0, 12, noViews);
+    context->CSSetShaderResources(0, 16, noViews);
     context->CSSetShaderResources(0, static_cast<UINT>(in.size()), in.begin());
     context->CSSetUnorderedAccessViews(0, static_cast<UINT>(out.size()), out.begin(), nullptr);
     context->CSSetShader(shaders_[shader].Get(), nullptr, 0);
@@ -246,7 +248,7 @@ bool Effects::CopyLight(ID3D11DeviceContext* context, ID3D11Texture2D* light, co
 }
 
 bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
-                     ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer, const Drawing& drawing) {
+                     ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer, const Drawing& drawing, const Surfaces::Images* surfaces) {
     ComPtr<ID3D11Device> device; context->GetDevice(&device);
     D3D11_TEXTURE2D_DESC pictureDesc{}, depthDesc{}; picture->GetDesc(&pictureDesc); depth->GetDesc(&depthDesc);
     // With ray tracing every pixel gets its own light, not every second one.
@@ -269,10 +271,10 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
 
     // Everything the game set for its own compute shaders comes back afterwards.
     ComPtr<ID3D11ComputeShader> oldShader; ComPtr<ID3D11Buffer> oldConstants; ComPtr<ID3D11SamplerState> oldSamplers[2];
-    ID3D11ShaderResourceView* oldViews[12]{}; ID3D11UnorderedAccessView* oldWrites[2]{};
+    ID3D11ShaderResourceView* oldViews[16]{}; ID3D11UnorderedAccessView* oldWrites[2]{};
     ID3D11ClassInstance* instances[256]; UINT instanceCount = 256;
     context->CSGetShader(&oldShader, instances, &instanceCount);
-    context->CSGetConstantBuffers(0, 1, &oldConstants); context->CSGetShaderResources(0, 12, oldViews);
+    context->CSGetConstantBuffers(0, 1, &oldConstants); context->CSGetShaderResources(0, 16, oldViews);
     context->CSGetUnorderedAccessViews(0, 2, oldWrites);
     for (UINT i = 0; i < 2; ++i) context->CSGetSamplers(i, 1, &oldSamplers[i]);
 
@@ -312,7 +314,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     c.scale = scale; c.lightKnown = lit; c.moved = moving;
     c.depthPart[0] = static_cast<float>(partWidth); c.depthPart[1] = static_cast<float>(partHeight);
     c.shift[0] = 2.0f * drawing.moveX / static_cast<float>(partWidth); c.shift[1] = -2.0f * drawing.moveY / static_cast<float>(partHeight);
-    c.out[0] = windowDesc.Width; c.out[1] = windowDesc.Height; c.upscaled = drawing.window != nullptr;
+    c.out[0] = windowDesc.Width; c.out[1] = windowDesc.Height; c.upscaled = drawing.window != nullptr; c.surfaceKnown = surfaces != nullptr;
     const auto set = [&] { std::memcpy(constant_, &c, sizeof c); };
     set();
 
@@ -320,8 +322,8 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     Run(context, PrepareCamera, 1, 1, {known ? cameraView_.Get() : nullptr, cameras_[last].view.Get()}, {cameras_[now].write.Get()});
     Run(context, depthDesc.SampleDesc.Count > 1 ? DistanceMsaa : Distance, w, h, {cam, depthView_.Get()}, {distance_.write.Get()});
     if (moving) {
-        ID3D11ShaderResourceView* noViews[12]{}; ID3D11UnorderedAccessView* none[2]{};
-        context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 12, noViews);
+        ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* none[2]{};
+        context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 16, noViews);
         tracer->DrawMoves(movesTarget_.Get(), distance_.view.Get(), {drawing.moveX * static_cast<float>(w) / static_cast<float>(partWidth), drawing.moveY * static_cast<float>(h) / static_cast<float>(partHeight),
                            static_cast<float>(w), static_cast<float>(h), 0, 1});
         if (!traced) tracer->FinishPicture(cam);
@@ -329,12 +331,17 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     if (lit) Run(context, Match, 1, 1, {cam, nullptr, beforeView_.Get(), lightView_.Get(), match_[last].view.Get()}, {match_[now].write.Get()});
     Run(context, Shrink, hw, hh, {cam, distance_.view.Get(), beforeView_.Get(), lit ? lightView_.Get() : nullptr, lit ? match_[now].view.Get() : nullptr}, {halfDistance_[now].write.Get(), halfColor_.write.Get()});
     Run(context, Normals, hw, hh, {cam, distance_.view.Get()}, {normal_.write.Get()});
+    if (surfaces) Run(context, Surface, w, h, {cam, distance_.view.Get(), surfaces->facing, surfaces->gray, surfaces->black, surfaces->gloss, surfaces->plain, lit ? lightView_.Get() : nullptr, moves_.view.Get()},
+                      {shine_.write.Get(), fake_.write.Get()});
+    else Run(context, Surface, w, h, {cam, distance_.view.Get()}, {shine_.write.Get(), fake_.write.Get()});
+    Run(context, Polish, hw, hh, {cam, z, surfaces ? surfaces->facing : nullptr, n, shine_.view.Get()}, {polish_.write.Get()});
+    auto* polish = polish_.view.Get(); auto* reach = reach_.view.Get();
     auto* rayLight = rays_.view.Get(); auto* rayMirror = mirrorRays_.view.Get();
     if (traced) {
-        ID3D11ShaderResourceView* noViews[12]{}; ID3D11UnorderedAccessView* none[2]{};
-        context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 12, noViews);
-        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get()}, hw, hh, scale, w, h, 2, 1, source.mirrored, reset_);
-        rayMirror = tracer->Mirror();
+        ID3D11ShaderResourceView* noViews[16]{}; ID3D11UnorderedAccessView* none[2]{};
+        context->CSSetUnorderedAccessViews(0, 2, none, nullptr); context->CSSetShaderResources(0, 16, noViews);
+        traced = tracer->Trace(cam, {halfDistance_[now].texture.Get(), normal_.texture.Get(), halfColor_.texture.Get(), memory_[last].texture.Get(), polish_.texture.Get()}, hw, hh, scale, w, h, 2, 1, source.mirrored, reset_);
+        rayMirror = tracer->Mirror(); reach = tracer->Reach(); c.traced = traced;
     }
     if (traced) {
         c.rays = 4; set();
@@ -342,14 +349,14 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
         Run(context, Merge, hw, hh, {cam, z, n, tracer->Light(), rays_.view.Get()}, {merged_.write.Get()});
         rayLight = merged_.view.Get();
     } else {
-        rayLight = rays_.view.Get(); rayMirror = mirrorRays_.view.Get();
+        rayLight = rays_.view.Get(); rayMirror = mirrorRays_.view.Get(); reach = reach_.view.Get();
         Run(context, Bounce, hw, hh, {cam, z, n, halfColor_.view.Get(), memory_[last].view.Get()}, {rays_.write.Get()});
-        Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get()}, {mirrorRays_.write.Get()});
+        Run(context, Reflect, hw, hh, {cam, z, n, halfColor_.view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {mirrorRays_.write.Get(), reach_.write.Get()});
     }
     c.level = 0; set();
     Run(context, Settle, hw, hh, {cam, z, n, rayLight, light_[last].view.Get(), halfDistance_[last].view.Get(), age_[last].view.Get(), moves_.view.Get()},
         {light_[now].write.Get(), age_[now].write.Get()});
-    Run(context, Settle, hw, hh, {cam, z, n, rayMirror, mirror_[last].view.Get(), halfDistance_[last].view.Get(), mirrorAge_[last].view.Get(), moves_.view.Get()},
+    Run(context, SettleMirror, hw, hh, {cam, z, n, rayMirror, mirror_[last].view.Get(), halfDistance_[last].view.Get(), mirrorAge_[last].view.Get(), moves_.view.Get(), polish, reach},
         {mirror_[now].write.Get(), mirrorAge_[now].write.Get()});
     ID3D11ShaderResourceView* from = light_[now].view.Get();
     for (UINT pass = 0; pass < (scale == 1 ? 5u : 4u); ++pass) {
@@ -359,7 +366,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     }
     auto* light = from;
     c.blurStep = 1; set();
-    Run(context, Blur, hw, hh, {cam, z, n, mirror_[now].view.Get()}, {cleanMirror_.write.Get()});
+    Run(context, BlurMirror, hw, hh, {cam, z, n, mirror_[now].view.Get(), nullptr, nullptr, nullptr, nullptr, polish}, {cleanMirror_.write.Get()});
 
     auto* color = halfColor_.view.Get();
     if (scale == 1) {
@@ -390,7 +397,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     Run(context, Beams, beams_.width, beams_.height, {cam, glowDown_[2].view.Get(), nullptr, z}, {beams_.write.Get()});
 
     Run(context, Compose, w, h, {cam, distance_.view.Get(), beforeView_.Get(), n, z, light, cleanMirror_.view.Get(), glowUp_[0].view.Get(),
-                                 glowUp_[3].view.Get(), beams_.view.Get(), average_.view.Get(), mood_[now].view.Get()}, {resultWrite_.Get()});
+                                 glowUp_[3].view.Get(), beams_.view.Get(), average_.view.Get(), mood_[now].view.Get(), shine_.view.Get(), fake_.view.Get()}, {resultWrite_.Get()});
     Run(context, Remember, hw, hh, {cam, halfColor_.view.Get(), nullptr, nullptr, z, light}, {memory_[now].write.Get()});
     if (drawing.window) {
         c.reset = reset_ || bigReset_; set();
@@ -407,7 +414,7 @@ bool Effects::Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3
     if (measure) { context->End(timer.end.Get()); context->End(timer.disjoint.Get()); timer.waiting = true; }
 
     ID3D11UnorderedAccessView* noWrites[2]{}; context->CSSetUnorderedAccessViews(0, 2, noWrites, nullptr);
-    context->CSSetShaderResources(0, 12, oldViews); context->CSSetUnorderedAccessViews(0, 2, oldWrites, nullptr);
+    context->CSSetShaderResources(0, 16, oldViews); context->CSSetUnorderedAccessViews(0, 2, oldWrites, nullptr);
     ID3D11Buffer* back = oldConstants.Get(); context->CSSetConstantBuffers(0, 1, &back);
     for (UINT i = 0; i < 2; ++i) { ID3D11SamplerState* s = oldSamplers[i].Get(); context->CSSetSamplers(i, 1, &s); }
     context->CSSetShader(oldShader.Get(), instances, instanceCount);

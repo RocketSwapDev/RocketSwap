@@ -30,6 +30,10 @@ void ShareCamera() {
     }
 }
 
+// For things that hide what was there before, but tell nothing about reflection and gloss themselves (see surface.cpp).
+struct Two { float4 reflection : SV_Target0; float4 gloss : SV_Target1; };
+Two Nothing() { Two o; o.reflection = 0; o.gloss = float4(0, 0, 0, 1); return o; }
+
 // Draws everything that moves once more and notes where it was in the last picture.
 Buffer<float4> Before : register(t2);
 Texture2D<float> Distance : register(t3);

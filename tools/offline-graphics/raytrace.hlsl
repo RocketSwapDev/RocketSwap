@@ -1,7 +1,7 @@
 // UE3 Ray Marched with ray tracing: real rays through the arena's shapes, for bounced light, shading and reflections.
 // The shapes come from the game's own draws (see raytrace.cpp). Rays also reach what the picture doesn't show.
 
-#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u5), DescriptorTable(SRV(t2, numDescriptors = 8), UAV(u2, numDescriptors = 3))," \
+#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u5), DescriptorTable(SRV(t2, numDescriptors = 9), UAV(u2, numDescriptors = 3), UAV(u6))," \
     "StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_LINEAR, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," \
     "StaticSampler(s1, filter = FILTER_MIN_MAG_MIP_POINT, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)"
 
@@ -26,8 +26,10 @@ Texture2D<float> OldZ : register(t6);
 Texture2D<float4> OldN : register(t7);
 Texture2D<float3> OldColor : register(t8);                      // the last picture with its bounced light
 Texture2D<float4> Fresh : register(t9);                         // this picture's shapes, only for Store
+Texture2D<float4> Polish : register(t10);                       // which way a surface really faces, and how blurry its reflection is. Below zero: it has none
 RWTexture2D<float4> LightOut : register(u2);
 RWTexture2D<float4> MirrorOut : register(u3);
+RWTexture2D<float> ReachOut : register(u6);                     // how far away the reflected thing is
 RWByteAddressBuffer Votes : register(u5);                       // for every shape: how often the picture showed it, and how often it wasn't there
 RWTexture2D<float4> Sky : register(u4);                         // the sky in every direction, as far as it was seen
 SamplerState Linear : register(s0);
@@ -66,9 +68,9 @@ float2 Spread(uint2 p, uint n) {
 }
 
 // ---------------------------------------------------------------- remembered light
-float CellSize(uint level) { return level == 0 ? 20.0 : 160.0; }
+float CellSize(uint level) { return level == 0 ? 20.0 : level == 1 ? 160.0 : level == 2 ? 640.0 : 2560.0; }
 uint2 CellKey(float3 p, float3 n, uint level) {
-    const int3 at = int3(floor(p / CellSize(level)));
+    const int3 at = int3(floor(p / CellSize(level) + n * 0.3));       // a flat floor must not lie between two pieces
     const float3 a = abs(n);
     const uint side = a.x > a.y && a.x > a.z ? (n.x > 0 ? 0 : 1) : a.y > a.z ? (n.y > 0 ? 2 : 3) : (n.z > 0 ? 4 : 5);
     const uint h = Mix(asuint(at.x) + Mix(asuint(at.y) + Mix(asuint(at.z) * 8u + side + level * 77777u)));
@@ -146,19 +148,19 @@ Hit Shoot(float3 from, float3 dir, float least, float most, inout Dice dice, boo
     return h;
 }
 
-// The light that leaves a surface: from the picture when it is in there, otherwise from memory.
-float3 LightFrom(Camera c, float3 world, float3 n, inout Dice dice) {
+// The light that leaves a surface: from the picture when it is in there, otherwise from memory. w: 0 when it was never seen.
+float4 LightFrom(Camera c, float3 world, float3 n, inout Dice dice) {
     const float3 s = Project(c, world - c.position);
     if (s.z > 5.0 && all(s.xy > 0.002) && all(s.xy < 0.998)) {
         const float z = Z.SampleLevel(Point, s.xy, 0);
         // tall grass stands a bit in front of the ground
-        if (abs(z - s.z) < 0.008 * s.z + 3.0 || (world.z < 30.0 && s.z > z && s.z - z < 0.15 * s.z)) return Color.SampleLevel(Linear, s.xy, 0);
+        if (abs(z - s.z) < 0.008 * s.z + 3.0 || (world.z < 30.0 && s.z > z && s.z - z < 0.15 * s.z)) return float4(Color.SampleLevel(Linear, s.xy, 0), 1);
     }
     float3 got;
-    const float3 shake = float3(Roll(dice), Roll(dice), Roll(dice)) - 0.5;   // blends neighbors without steps
-    if (Recall(world + shake * CellSize(0), n, 0, got)) return got;
-    if (Recall(world + shake * CellSize(1), n, 1, got)) return got;
-    return Mean[1].rgb;
+    float3 shake = float3(Roll(dice), Roll(dice), Roll(dice)) - 0.5;         // blends neighbors without steps
+    shake -= n * dot(shake, n);
+    for (uint level = 0; level < 4; ++level) if (Recall(world + shake * CellSize(level), n, level, got)) return float4(got, 1);
+    return float4(Mean[1].rgb, 0);
 }
 
 // ---------------------------------------------------------------- are the shapes really there?
@@ -235,6 +237,8 @@ void Memorize(uint2 id : SV_DispatchThreadID) {
     const float3 world = there + c.position, n = OldN[p].xyz;
     if (max(abs(world.x), abs(world.y)) < 7500.0) Learn(world, n, got, 0);
     Learn(world, n, got, 1);
+    const float rare = Roll(dice);                                       // the big pieces see enough anyway
+    if (rare < 0.25) Learn(world, n, got, rare < 0.05 ? 3 : 2);
 }
 
 // ---------------------------------------------------------------- bounced light and shading
@@ -257,7 +261,7 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
         const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, true);
         // the game already lit everything with the sky, so only light from surfaces is new
         if (h.sky) { open += 1.0; continue; }
-        const float3 got = LightFrom(c, from + dir * h.t, h.normal, dice);
+        const float3 got = LightFrom(c, from + dir * h.t, h.normal, dice).rgb;
         light += got * min(1.0, 14.0 / max(Luma(got), 1e-3));
         open += smoothstep(0.0, 1.0, saturate(h.t / contact));
     }
@@ -270,33 +274,25 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
 void Mirror(uint2 id : SV_DispatchThreadID) {
     const Camera c = GetCamera(0);
     const float z = Z[id];
-    float4 n = N[id];
-    MirrorOut[id] = 0;
-    if (z >= SkyAt) return;
-    const float3 here = Place(c, Spot(id), z), look = normalize(here);
+    const float4 n = Polish[id];
+    MirrorOut[id] = 0; ReachOut[id] = 0;
+    if (z >= SkyAt || n.w < 0.0) return;                            // nothing to see in most surfaces, so no ray either
+    const float3 here = Place(c, Spot(id), z), look = normalize(here), flat = N[id].xyz;
     Dice dice = Shake(id, Frame + 7919);
-    // What is this? Cars and the ball are polished, the arena only a little.
-    const float far = length(here);
-    const Hit self = Shoot(c.position, look, far * 0.97 - 4.0, far * 1.03 + 4.0, dice, true);
-    const bool polished = !self.sky && self.triangle_ < Moving;
-    // The exact direction of the surface is known here, so reflections reach up to its edges.
-    if (polished) n = float4(dot(n.xyz, self.normal) < 0.94 ? self.normal : n.xyz, 0);
-    if (n.w > 0.75) return;
-    const float3 from = here + c.position + n.xyz * (0.0015 * z + 0.4) - look * (0.0005 * z);
-    const float blur = (polished ? 0.006 : 0.03) + 0.12 * n.w;
-    float3 sum = 0;
+    const float3 from = here + c.position + flat * (0.0015 * z + 0.4) - look * (0.0005 * z);
+    float4 sum = 0; float reach = 0;
     for (uint i = 0; i < MirrorRays; ++i) {
         const float2 e = Spread(id + 4099, Frame * MirrorRays + i);
-        const float r = blur * sqrt(e.x), a = e.y * 2.0 * Pi;
+        const float r = n.w * sqrt(e.x), a = e.y * 2.0 * Pi;
         float3 dir = reflect(look, n.xyz);
         const float3 side = normalize(cross(dir, abs(dir.z) < 0.9 ? float3(0, 0, 1) : float3(1, 0, 0)));
         dir = normalize(dir + side * (r * cos(a)) + cross(dir, side) * (r * sin(a)));
-        if (dot(dir, n.xyz) < 0.01) dir = normalize(dir + n.xyz * (0.02 - dot(dir, n.xyz)));
+        const float under = dot(dir, flat);
+        if (under < 0.01) dir = normalize(dir + flat * (0.02 - under));
         const Hit h = Shoot(from, dir, 0.0, SkyAt, dice, true);
-        const float3 got = h.sky ? SkyLight(dir) : LightFrom(c, from + dir * h.t, h.normal, dice);
-        sum += got * min(1.0, 20.0 / max(Luma(got), 1e-3));
+        // what was never seen stays out: there the game's own reflection is the better guess
+        const float4 got = h.sky ? float4(SkyLight(dir), 1) : LightFrom(c, from + dir * h.t, h.normal, dice);
+        sum += float4(got.rgb * (got.w * min(1.0, 20.0 / max(Luma(got.rgb), 1e-3))), got.w); reach += min(h.t, SkyAt);
     }
-    // tires are darker and duller than paint
-    const float gloss = (polished ? lerp(0.9, 2.2, smoothstep(0.02, 0.15, Luma(Color[id]))) : 0.35) * (1.0 - smoothstep(0.45, 0.75, n.w));
-    MirrorOut[id] = float4(sum / MirrorRays * gloss, gloss);
+    MirrorOut[id] = sum / MirrorRays; ReachOut[id] = reach / MirrorRays;
 }
