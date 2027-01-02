@@ -5,11 +5,9 @@
 #include <iterator>
 
 #include "app/Localization.h"
-#include "ui/components/Tooltip.h"
 #include "ui/core/Anim.h"
 #include "ui/core/Draw.h"
 #include "ui/core/Layout.h"
-#include "ui/core/Widget.h"
 #include "ui/theme/Theme.h"
 
 namespace rs::ui {
@@ -65,7 +63,11 @@ constexpr float kBallRadius = 0.725f;
 // The small number next to the logo, and how far it moves out of the ball's way.
 constexpr ImVec2 kNumber{0.594f, -0.441f}, kNumberMove{0.47f, -0.06f};
 
-constexpr float kLanded = 3.5f;  // seconds until everything stands still
+// One round in seconds: 6 bends into 3, 3 stands still, bends back, and 6 stands
+// still until the next round. The bend itself doesn't move before kStart or
+// after kEnd, so a round ends exactly the way it begins.
+constexpr float kRound = 10.0f, kWait = 0.3f, kStart = 1.0f, kEnd = 3.2f, kBack = 7.0f;
+constexpr int kBreaths = 4;  // whole ones, so the glow goes around too
 
 // Parts of images/unreal-engine/parts.png (512 x 512, 160 pixels per letter height).
 struct Part { float x, y, w, h; };
@@ -175,7 +177,7 @@ void DrawNumber(const Canvas& canvas, float turn) {
                {half * std::max(std::fabs(side), 0.04f), half}, IM_COL32_WHITE);
 }
 
-void DrawLogo(const Canvas& canvas, float t) {
+void DrawLogo(const Canvas& canvas, float t, float breath, bool back) {
     const float bend = Ramp(t, 1.3f, 2.75f), pop = Spring(Ramp(t, 1.95f, 2.6f)), shown = Ramp(t, 1.95f, 2.1f);
     const float heat = 1.0f - Ramp(t, 2.3f, 3.0f), red = Ramp(t, 1.6f, 2.3f);
     const ImVec2 ball = canvas.At(kBall.x, kBall.y);
@@ -189,15 +191,15 @@ void DrawLogo(const Canvas& canvas, float t) {
                        Hex(0xFFFFFF, blades), turn);
         canvas.PutSquare(kBallPart, ball, kBallPart.w / kPartsUnit * 0.5f * canvas.size * std::max(pop, 0.0f), Hex(0xFFFFFF, shown));
     }
-    const float breath = 0.9f + 0.1f * std::sin(t * 2.4f);
     DrawGlow(canvas, bend, theme::Mix(Hex(0x7A45FF), Hex(0xFF2A10), red), theme::Mix(Hex(0xD3B2FF), Hex(0xFFD9C9), red),
              Mix(breath + 0.5f * Ramp(t, 1.0f, 1.5f), 0.0f, Ramp(t, 2.35f, 2.9f)));
     DrawLetter(canvas, bend, Smooth(Ramp(t, 1.6f, 2.2f)));
     DrawNumber(canvas, Ramp(t, 1.75f, 2.45f));
-    // The wave and the flash when the ball lands.
+    // The wave and the flash when the ball lands. On the way back the wave closes
+    // in and is gone before it reaches the ball.
     if (const float wave = Ramp(t, 2.35f, 3.15f); wave > 0.0f && wave < 1.0f)
         canvas.PutSquare(kRingPart, canvas.middle, Mix(0.71f, 3.37f, anim::EaseOutCubic(wave)) * canvas.size / 0.84f,
-                         Hex(0xFF8C6E, 0.75f * std::pow(1.0f - wave, 1.8f)));
+                         Hex(0xFF8C6E, 0.75f * std::pow(1.0f - wave, 1.8f) * (back ? Ramp(wave, 0.05f, 0.4f) : 1.0f)));
     if (const float flash = Ramp(t, 2.1f, 2.35f) * (1.0f - Ramp(t, 2.35f, 2.9f)); flash > 0.0f)
         canvas.PutSquare(kSoftPart, canvas.middle, 1.9f * canvas.size, Hex(0xFF785A, 0.42f * flash));
 }
@@ -220,24 +222,21 @@ void EngineBanner::Draw(const ImRect& box, const char* intro, PageContext& conte
     const auto glow = context.Image("images/unreal-engine/glow.png");
     const auto parts = context.Image("images/unreal-engine/parts.png");
     // A slow frame, like the first one, must not skip a part of it.
-    time_ = theme::Active().motion().reduced ? kLanded : std::min(kLanded, time_ + std::min(ImGui::GetIO().DeltaTime, 0.1f));
-    // The first look at the 6 is a bit longer, so there's time to read.
-    const float t = std::max(0.0f, time_ - 0.3f);
+    const bool still = theme::Active().motion().reduced;
+    time_ = still ? 0.0f : std::fmod(time_ + std::min(ImGui::GetIO().DeltaTime, 0.1f), kRound);
+    const bool back = time_ >= kBack;
+    const float t = still ? kEnd : back ? std::max(kStart, kEnd - (time_ - kBack)) : std::clamp(time_ - kWait, 0.0f, kEnd);
+    const float breath = 0.9f + 0.1f * std::sin(time_ / kRound * kBreaths * 2.0f * IM_PI);
 
     Canvas canvas{dl, glow.id, parts.id, {}, bounds.GetHeight() * 0.467f};
     const float reach = canvas.size * 1.3f;  // what the logo needs on each side
     canvas.middle = {std::round(std::max(bounds.Min.x + bounds.GetWidth() * 0.79f, bounds.Max.x - reach - 90.0f * scale)), std::round(bounds.GetCenter().y)};
     const bool pictures = glow.valid() && parts.valid();
     if (pictures) {
-        const ImRect logo(canvas.middle.x - reach, bounds.Min.y, canvas.middle.x + reach, bounds.Max.y);
-        const Interaction replay = Interactive("##engineLogo", logo);
-        if (replay.pressed) Restart();
         DrawRoom(canvas, bounds, Smooth(Ramp(t, 1.5f, 2.6f)));
         dl->PushClipRect(bounds.Min, bounds.Max, true);
-        DrawLogo(canvas, t);
+        DrawLogo(canvas, t, breath, back);
         dl->PopClipRect();
-        draw::FocusRing(dl, logo, m.radiusLg, replay.focus);
-        Tooltip(replay, "Play again");
     } else {
         draw::Rect(dl, bounds, Hex(0x160808), m.radiusLg);
     }

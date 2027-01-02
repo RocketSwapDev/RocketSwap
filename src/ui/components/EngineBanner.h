@@ -6,7 +6,8 @@
 namespace rs::ui {
 
 // The banner on top of the Unreal Engine page. The Unreal Engine 6 logo bends
-// into the Unreal Engine 3 one, and the title changes with it.
+// into the Unreal Engine 3 one and back, over and over, and the title changes
+// with it.
 class EngineBanner {
 public:
     void Restart() { time_ = 0.0f; }
