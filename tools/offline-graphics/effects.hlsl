@@ -18,7 +18,7 @@ struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward;
 SamplerState Linear : register(s0);
 SamplerState Point : register(s1);
 
-static const float Far = 60000.0;
+static const float Far = 60000.0, SkyAt = 24000.0;      // the sky and mountains behind the arena aren't lit like a room
 static const float Pi = 3.14159265;
 
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
@@ -170,7 +170,7 @@ float3 Slope(Camera c, int2 p, int reach) {
 void Normals(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0];
     const int2 p = min(id * Scale, Size - 1);
-    if (Z[p] >= Far) { NormalOut[id] = float4(0, 0, 0, 1); return; }
+    if (Z[p] >= SkyAt) { NormalOut[id] = float4(0, 0, 0, 1); return; }
     const float3 n = Slope(c, p, 1);
     float3 sum = n;
     static const int2 around[8] = {{3, 1}, {-1, 3}, {-3, -1}, {1, -3}, {6, 5}, {-5, 6}, {-6, -5}, {5, -6}};
@@ -218,7 +218,7 @@ float3 March(Camera c, float3 from, float3 dir, float reach, uint steps, float s
 void Bounce(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0], old = Cam[1];
     const float z = Hz[id];
-    if (z >= Far) { LightOut[id] = float4(0, 0, 0, 1); return; }
+    if (z >= SkyAt) { LightOut[id] = float4(0, 0, 0, 1); return; }
     const float4 n = N[id];
     const float2 uv = (id * Scale + 0.5) / Size;
     const float3 here = Place(c, uv, z), from = here + n.xyz * (0.004 * z + 0.5);
@@ -243,13 +243,22 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
     LightOut[id] = float4(light, open) / Rays;
 }
 
+// Traced rays don't know grass blades and small bumps. The picture does, so their fine shading is added to the traced light.
+Texture2D<float4> Traced : register(t3);
+Texture2D<float4> Drawn : register(t4);
+[numthreads(8, 8, 1)]
+void Merge(uint2 id : SV_DispatchThreadID) {
+    const float4 t = Traced[id];
+    LightOut[id] = float4(t.rgb, t.a * lerp(1.0, Drawn[id].a, 0.65));
+}
+
 [numthreads(8, 8, 1)]
 void Reflect(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0];
     const float z = Hz[id];
     const float4 n = N[id];
     LightOut[id] = 0;
-    if (z >= Far || n.w > 0.75) return;
+    if (z >= SkyAt || n.w > 0.75) return;
     const float3 here = Place(c, (id * Scale + 0.5) / Size, z), look = normalize(here);
     const float2 e = Noise2(id, Frame % 64) * 2.0 - 1.0;
     const float3 blur = (e.x * normalize(cross(n.xyz, look) + 1e-5) + e.y * n.xyz) * (0.01 + 0.10 * n.w);
@@ -274,7 +283,7 @@ void Settle(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0], old = Cam[1];
     const float z = Hz[id];
     const float4 now = Fresh[id];
-    if (z >= Far) { LightOut[id] = now; AgeOut[id] = 0; return; }
+    if (z >= SkyAt) { LightOut[id] = now; AgeOut[id] = 0; return; }
     const float3 was = Project(old, Place(c, (id * Scale + 0.5) / Size, z) + c.position - old.position);
     float4 mean = 0, square = 0; float count = 0;
     for (int y = -2; y <= 2; ++y)
@@ -291,7 +300,7 @@ void Settle(uint2 id : SV_DispatchThreadID) {
         age = Age.SampleLevel(Point, was.xy, 0) * 32.0;
         past = clamp(History.SampleLevel(Linear, was.xy, 0), mean - spread * 1.25 - 0.01, mean + spread * 1.25 + 0.01);
     }
-    age = min(age + 1.0, 28.0);
+    age = min(age + 1.0, Level == 8 ? 12.0 : 28.0);                  // 8: so many rays that light can follow faster
     LightOut[id] = lerp(past, now, 1.0 / age);
     AgeOut[id] = age / 32.0;
 }
@@ -301,7 +310,7 @@ void Blur(uint2 id : SV_DispatchThreadID) {
     const Camera c = Cam[0];
     const float z = Hz[id];
     const float4 mid = Fresh[id];
-    if (z >= Far) { LightOut[id] = mid; return; }
+    if (z >= SkyAt) { LightOut[id] = mid; return; }
     const float4 n = N[id];
     const float3 here = Place(c, (id * Scale + 0.5) / Size, z);
     float4 sum = mid * 4.0; float total = 4.0;
@@ -311,7 +320,7 @@ void Blur(uint2 id : SV_DispatchThreadID) {
             const int2 q = int2(id) + int2(x, y) * int(BlurStep);
             if (any(q < 0) || any(q >= int2(Half))) continue;
             const float zq = Hz[q];
-            if (zq >= Far) continue;
+            if (zq >= SkyAt) continue;
             const float off = abs(dot(Place(c, (q * Scale + 0.5) / Size, zq) - here, n.xyz));
             float w = (x == 0 || y == 0) ? 2.0 : 1.0;
             w *= exp(-off / (0.006 * z + 1.0)) * pow(saturate(dot(N[q].xyz, n.xyz)), lerp(24.0, 3.0, n.w));
@@ -446,7 +455,8 @@ float Night() { return clamp(0.08 / max(MoodNow[0], 1e-3), 0.10, 0.8); }
 float Dark() { return 1.0 - smoothstep(0.02, 0.10, MoodNow[0]); }                     // 1 in night arenas
 
 float3 Relight(float3 c, uint2 p, float2 uv, float z) {
-    if (z < Far) {
+    if (z < SkyAt) {
+        const float3 plain = c;
         float4 light, mirror, n;
         Gather(p, z, light, mirror, n);
         const float3 look = normalize(Place(Cam[0], uv, z));
@@ -459,7 +469,10 @@ float3 Relight(float3 c, uint2 p, float2 uv, float z) {
         // the pitch lies at height zero and only shines a little, like damp grass
         const float height = dot(Place(Cam[0], uv, z), float3(0, 0, 1)) + Cam[0].position.z;
         if (CameraKnown && n.z > 0.9 && abs(height) < 25.0) shine *= 0.18;
-        c = c * (1.0 - mirror.a * shine) + Calm(mirror.rgb * shine, 0.05 + 1.5 * MoodNow[0]);
+        // more than 1 in mirror.a: polished things like cars and the ball
+        const float share = min(mirror.a * shine, 0.9);
+        c = c * (1.0 - share) + Calm(mirror.rgb / max(mirror.a, 1e-3) * share, 0.05 + 1.5 * MoodNow[0]);
+        c = lerp(c, plain, smoothstep(SkyAt * 0.6, SkyAt, z));
     }
     const float air = (1.0 - exp(-min(z, 12000.0) / 9000.0)) * HazeStrength;
     c += Calm(GlowFar.SampleLevel(Linear, uv, 0) * (air * 0.4 * Night()), 0.02 + 0.5 * MoodNow[0]);
@@ -526,7 +539,7 @@ void Compose(uint2 id : SV_DispatchThreadID) {
 void Remember(uint2 id : SV_DispatchThreadID) {
     const float z = DistanceHalf[id];
     float3 c = GlowIn[id];
-    if (z < Far) {
+    if (z < SkyAt) {
         const float4 light = Light[id];
         const float3 paint = c / (Max3(c) + 0.12);
         c = c * lerp(1.0, pow(saturate(light.a), 1.8), AoStrength) + paint * min(light.rgb, 6.0) * (GiStrength * 1.6 / (1.0 + 0.8 * Luma(c)));

@@ -1,6 +1,9 @@
 #include "backend/OfflineGraphics.h"
 
+#include <d3d12.h>
+#include <dxgi.h>
 #include <tlhelp32.h>
+#include <wrl/client.h>
 
 #include <atomic>
 #include <mutex>
@@ -50,7 +53,7 @@ bool WriteSettings(const EngineStyleSettings& settings) {
     std::error_code ec; std::filesystem::create_directories(folder, ec);
     std::filesystem::remove(folder / L"starting", ec);
     std::ofstream out(folder / L"settings.ini", std::ios::trunc);
-    out << "enabled=1\nquality=" << settings.offlineQuality << '\n';
+    out << "enabled=1\nquality=" << (settings.rays ? 3 + settings.rayQuality : settings.offlineQuality) << '\n';
     out.close();
     return !!out;
 }
@@ -68,6 +71,24 @@ bool WriteLayer(const std::filesystem::path& file) {
 }  // namespace
 
 offline::State OfflineGraphicsState() { return state.load(); }
+
+bool RayTracingSupported() {
+    using Microsoft::WRL::ComPtr;
+    const HMODULE library = LoadLibraryExW(L"d3d12.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    const auto create = library ? reinterpret_cast<PFN_D3D12_CREATE_DEVICE>(reinterpret_cast<void*>(GetProcAddress(library, "D3D12CreateDevice"))) : nullptr;
+    ComPtr<IDXGIFactory1> factory;
+    if (!create || FAILED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) return false;
+    ComPtr<IDXGIAdapter1> adapter;
+    for (UINT i = 0; SUCCEEDED(factory->EnumAdapters1(i, adapter.ReleaseAndGetAddressOf())); ++i) {
+        DXGI_ADAPTER_DESC1 desc{}; ComPtr<ID3D12Device> device;
+        if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE) ||
+            FAILED(create(adapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)))) continue;
+        D3D12_FEATURE_DATA_D3D12_OPTIONS5 rays{}; D3D12_FEATURE_DATA_SHADER_MODEL model{D3D_SHADER_MODEL_6_5};
+        if (SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS5, &rays, sizeof rays)) && rays.RaytracingTier >= D3D12_RAYTRACING_TIER_1_1 &&
+            SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_SHADER_MODEL, &model, sizeof model)) && model.HighestShaderModel >= D3D_SHADER_MODEL_6_5) return true;
+    }
+    return false;
+}
 
 void StopOfflineGraphics() {
     std::lock_guard lock(mutex);

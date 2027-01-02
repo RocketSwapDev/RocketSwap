@@ -18,8 +18,11 @@ struct EngineStyleSettings {
     // UE6 Offline: UE6 Style plus RocketSwap's own lighting, without the anti-cheat.
     bool offline = false;
     int offlineQuality = 1;      // 0 Balanced, 1 High, 2 Ultra
+    bool rays = false;           // ray tracing, for strong graphics cards only
+    int rayQuality = 0;          // 0 High, 1 Max
     bool epicAuto = true;        // RocketSwap switches the anti-cheat off and on in Epic (EpicAntiCheat.h)
     bool Offline() const { return enabled && offline; }
+    bool RayTracing() const { return Offline() && rays; }
 };
 EngineStyleSettings LoadEngineStyle();
 bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error);

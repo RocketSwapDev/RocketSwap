@@ -6,13 +6,15 @@
 #include <cstdint>
 #include <string>
 
+#include "raytrace.h"
+
 namespace offline {
 using Microsoft::WRL::ComPtr;
 
 // What the player picked in RocketSwap. Every strength goes from 0 to 2, 1 is normal.
 struct Options {
     bool enabled = true;
-    int quality = 1;  // 0 Balanced, 1 High, 2 Ultra
+    int quality = 1;  // 0 Balanced, 1 High, 2 Ultra, 3 Ray Tracing, 4 Ray Tracing Max
     float light = 1.0f, shade = 1.0f, reflections = 1.0f, haze = 1.0f, beams = 1.0f, glow = 1.0f;
     float grade = 1.0f, sharpness = 0.5f, saturation = 1.18f, contrast = 1.25f, exposure = 1.0f;
 };
@@ -33,7 +35,7 @@ class Effects {
 public:
     // sceneLight: the game's light values from before its film look, or null when it isn't known.
     bool Render(ID3D11DeviceContext* context, ID3D11Texture2D* picture, ID3D11Texture2D* depth, ID3D11Texture2D* sceneLight,
-                ID3D11Buffer* camera, const CameraSource& source, const Options& options);
+                ID3D11Buffer* camera, const CameraSource& source, const Options& options, RayTracer* tracer = nullptr);
     void Forget() { reset_ = true; }
     const std::string& Error() const { return error_; }
     float Milliseconds() const { return milliseconds_; }
@@ -57,14 +59,14 @@ private:
     bool Fail(const char* what, HRESULT code);
 
     ComPtr<ID3D11Device> device_;
-    std::array<ComPtr<ID3D11ComputeShader>, 20> shaders_;
+    std::array<ComPtr<ID3D11ComputeShader>, 24> shaders_;
     ComPtr<ID3D11Buffer> constants_;
     ComPtr<ID3D11SamplerState> linear_, point_;
     ComPtr<ID3D11Texture2D> before_, depthCopy_, lightCopy_, result_;
     ComPtr<ID3D11ShaderResourceView> beforeView_, depthView_, lightView_, cameraView_;
     ComPtr<ID3D11UnorderedAccessView> resultWrite_;
     ComPtr<ID3D11Buffer> cameraBuffer_;
-    Image distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, light_[2], mirror_[2], age_[2], mirrorAge_[2];
+    Image distance_, halfDistance_[2], halfColor_, normal_, rays_, mirrorRays_, merged_, light_[2], mirror_[2], age_[2], mirrorAge_[2];
     Image clean_[2], cleanMirror_, memory_[2], glowDown_[6], glowUp_[6], averageDown_[5], average_, beams_, small_;
     List cameras_[2], mood_[2], match_[2];
     UINT scale_ = 0;

@@ -1,11 +1,13 @@
 #include "ui/pages/UnrealEnginePage.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <string>
 #include <vector>
 
 #include "backend/EpicAntiCheat.h"
+#include "backend/OfflineGraphics.h"
 #include "ui/components/Button.h"
 #include "ui/components/Dropdown.h"
 #include "ui/components/GraphicsPanel.h"
@@ -25,13 +27,17 @@
 namespace rs::ui {
 namespace {
 
-struct Engine { const char* name; const char* badge; const char* detail; };
+struct Engine { const char* name; const char* badge; BadgeTone tone; const char* detail; };
 constexpr Engine kEngines[] = {
-    {"Unreal Engine 3", "Default", "The normal Rocket League look. Nothing changes in your game."},
-    {"UE6 Style", "Experimental", "Tall 3D grass, film colors and deeper shadows, inspired by Unreal Engine 6."},
-    {"UE6 Offline", "No online", "UE6 Style plus ray marched lighting, shadows, reflections and light beams. Runs without the anti-cheat, "
+    {"Unreal Engine 3", "Default", BadgeTone::Neutral, "The normal Rocket League look. Nothing changes in your game."},
+    {"UE6 Style", "Experimental", BadgeTone::Warning, "Tall 3D grass, film colors and deeper shadows, inspired by Unreal Engine 6."},
+    {"UE6 Offline", "No online", BadgeTone::Warning, "UE6 Style plus ray marched lighting, shadows, reflections and light beams. Runs without the anti-cheat, "
                                  "so only for free play, training, bots, LAN and replays."},
+    {"UE6 Ray Tracing", "Extremely demanding", BadgeTone::Error, "UE6 Offline with real ray tracing for light, shadows and reflections. Can cut your FPS "
+                                                                  "in half or worse, so it's only for strong graphics cards."},
 };
+constexpr Engine kNoRays{"UE6 Ray Tracing", "Not supported", BadgeTone::Neutral, "Your graphics card or its driver can't do this kind of ray tracing. "
+                                                                                 "A driver update can help on newer cards."};
 
 float EngineCardHeight(float width, const Engine& engine) {
     const auto& m = theme::M();
@@ -39,10 +45,10 @@ float EngineCardHeight(float width, const Engine& engine) {
            draw::TextWrappedHeight(type::Role::Body, width - m.xl * 2.0f, engine.detail);
 }
 
-bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool selected) {
+bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool selected, bool disabled) {
     const auto& c = theme::C();
     const auto& m = theme::M();
-    const Interaction state = Interactive(id, Snap(bounds));
+    const Interaction state = Interactive(id, Snap(bounds), disabled);
     if (!state.visible) return false;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     draw::Rect(dl, state.bounds, selected ? c.accentSubtle : theme::Mix(c.surface, c.surfaceHover, state.hover), m.radiusLg);
@@ -51,14 +57,14 @@ bool EngineCard(const char* id, const ImRect& bounds, const Engine& engine, bool
     draw::FocusRing(dl, state.bounds, m.radiusLg, state.focus);
     ImRect inner = Inset(state.bounds, m.xl);
     ImRect title = TakeTop(inner, std::max(type::LineHeight(type::Role::SectionTitle), BadgeHeight()));
-    draw::TextIn(dl, type::Role::SectionTitle, title, c.textPrimary, engine.name, draw::Align::Left);
+    draw::TextIn(dl, type::Role::SectionTitle, title, disabled ? c.textTertiary : c.textPrimary, engine.name, draw::Align::Left);
     BadgeOptions badge;
-    badge.tone = &engine == &kEngines[0] ? BadgeTone::Neutral : BadgeTone::Warning;
+    badge.tone = engine.tone;
     StatusBadge(ImVec2(title.Min.x + draw::TextSize(type::Role::SectionTitle, engine.name).x + m.lg,
                        title.GetCenter().y - BadgeHeight(badge) * 0.5f),
                 engine.badge, badge);
     SkipTop(inner, m.sm);
-    draw::TextWrapped(dl, type::Role::Body, inner.Min, inner.GetWidth(), c.textSecondary, engine.detail);
+    draw::TextWrapped(dl, type::Role::Body, inner.Min, inner.GetWidth(), disabled ? c.textTertiary : c.textSecondary, engine.detail);
     return state.pressed;
 }
 
@@ -70,6 +76,8 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     // Read the saved choice when the page opens; the launch prompt can change it too.
     const int frame = ImGui::GetFrameCount();
     if (frame - lastFrame_ > 1) settings_ = backend::LoadEngineStyle();
+    if (lastFrame_ < 0) rayCheck_ = std::async(std::launch::async, backend::RayTracingSupported);
+    if (rayCheck_.valid() && rayCheck_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) raysWork_ = rayCheck_.get();
     lastFrame_ = frame;
 
     ImGui::SetCursorScreenPos(content.Min);
@@ -94,26 +102,29 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
     // --- engine ---------------------------------------------------------
     {
         constexpr int count = static_cast<int>(std::size(kEngines));
-        const int columns = width >= 820.0f * scale ? count : 1;
+        const int columns = width >= 700.0f * scale ? 2 : 1;
         const float gap = m.md;
         const float cardWidth = (width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
         float cardHeight = 0.0f;
-        for (const auto& engine : kEngines) cardHeight = std::max(cardHeight, EngineCardHeight(cardWidth, engine));
+        const auto shown = [&](int i) -> const Engine& { return i == 3 && !raysWork_ ? kNoRays : kEngines[i]; };
+        for (int i = 0; i < count; ++i) cardHeight = std::max(cardHeight, EngineCardHeight(cardWidth, shown(i)));
         cardHeight = std::ceil(cardHeight);
-        const int rows = columns == 1 ? count : 1;
-        const int current = settings_.Offline() ? 2 : settings_.enabled ? 1 : 0;
+        const int rows = count / columns;
+        const int current = settings_.RayTracing() ? 3 : settings_.Offline() ? 2 : settings_.enabled ? 1 : 0;
         const ImRect grid = TakeTop(area, cardHeight * static_cast<float>(rows) + gap * static_cast<float>(rows - 1));
         for (int i = 0; i < count; ++i) {
             const float x = grid.Min.x + static_cast<float>(i % columns) * (cardWidth + gap);
             const float y = grid.Min.y + static_cast<float>(i / columns) * (cardHeight + gap);
             const bool selected = current == i;
-            static constexpr const char* ids[] = {"##engineUe3", "##engineUe6", "##engineOffline"};
-            if (EngineCard(ids[i], ImRect(x, y, x + cardWidth, y + cardHeight), kEngines[i], selected) && !selected) {
+            static constexpr const char* ids[] = {"##engineUe3", "##engineUe6", "##engineOffline", "##engineRays"};
+            if (EngineCard(ids[i], ImRect(x, y, x + cardWidth, y + cardHeight), shown(i), selected, i == 3 && !raysWork_) && !selected) {
                 const auto before = settings_;
                 settings_.enabled = i > 0;
-                settings_.offline = i == 2;
+                settings_.offline = i >= 2;
+                settings_.rays = i == 3;
                 if (save(before)) {
-                    std::string text = i == 2 ? "Turned on for your next launch. RocketSwap starts the game without its anti-cheat."
+                    std::string text = i == 3 ? "Turned on for your next launch, without the anti-cheat. If it runs too slowly, pick UE6 Offline instead."
+                                     : i == 2 ? "Turned on for your next launch. RocketSwap starts the game without its anti-cheat."
                                      : i ? "Turned on for your next launch. The first launch takes a bit longer."
                                          : "Your next launch uses the normal look.";
                     auto tone = ToastTone::Success;
@@ -214,15 +225,21 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
 
         // --- UE6 Offline --------------------------------------------------
         if (settings_.Offline()) {
-            const char* about = "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
-                                "To play online, pick another engine here first.";
-            SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Offline options", about, width) + m.md), "UE6 Offline options", about);
-            static constexpr Row offlineRows[] = {
-                {"Lighting quality", "More rays look smoother and cost more FPS."},
+            const bool rays = settings_.rays;
+            const char* heading = rays ? "UE6 Ray Tracing options" : "UE6 Offline options";
+            const char* about = rays ? "Ray tracing is extremely demanding. Every pixel gets its own light rays, so your FPS drops a lot, most of all at 1440p and 4K. "
+                                       "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
+                                       "To play online, pick another engine here first."
+                                     : "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
+                                       "To play online, pick another engine here first.";
+            SectionHeading(TakeTop(area, SectionHeadingHeight(heading, about, width) + m.md), heading, about);
+            const Row offlineRows[] = {
+                rays ? Row{"Ray tracing quality", "Max uses 4 times as many rays. It looks the cleanest and is the slowest."}
+                     : Row{"Lighting quality", "More rays look smoother and cost more FPS."},
                 {"Switch the anti-cheat in Epic for me", "RocketSwap closes and reopens Epic before you play, and again after the game so online play works. "
                                                          "If this is off, you pick \"Launch without Anti-Cheat\" in Epic yourself."},
             };
-            static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"};
+            static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"}, rayQualities{"High", "Max"};
             float height = 0.0f;
             for (const auto& row : offlineRows) height += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
             ImRect box = TakeTop(area, height + m.md * 2.0f);
@@ -232,7 +249,7 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             const ImRect first = TakeTop(box, ListRowHeight(offlineRows[0].detail, width - dropdownWidth - m.xl * 3.0f));
             RowDivider(ImRect(first.Min.x, first.Max.y, first.Max.x, first.Max.y + 1.0f), m.xl);
             bool offlineChanged = Dropdown("##offlineQuality", ListRow(first, offlineRows[0].title, offlineRows[0].detail, dropdownWidth, false, DropdownHeight()),
-                                           qualities, settings_.offlineQuality);
+                                           rays ? rayQualities : qualities, rays ? settings_.rayQuality : settings_.offlineQuality);
             const ImRect second = TakeTop(box, ListRowHeight(offlineRows[1].detail, width - dropdownWidth - m.xl * 3.0f));
             offlineChanged |= Toggle(offlineRows[1].title, ListRow(second, offlineRows[1].title, offlineRows[1].detail, ToggleSize().x, false, ToggleSize().y),
                                      settings_.epicAuto);

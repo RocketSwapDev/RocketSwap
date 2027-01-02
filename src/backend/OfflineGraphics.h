@@ -14,4 +14,6 @@ bool RemoveOfflineGraphics(const std::filesystem::path& game);
 // Ends the session when RocketSwap closes.
 void StopOfflineGraphics();
 offline::State OfflineGraphicsState();
+// Whether a graphics card in this PC can trace rays. Takes a moment, so ask in the background.
+bool RayTracingSupported();
 }
