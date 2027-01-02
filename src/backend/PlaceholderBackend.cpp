@@ -14,6 +14,9 @@
 #include "backend/MenuCustomization.h"
 #include "backend/NativeAvatar.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
+#include "backend/EpicAntiCheat.h"
+#include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
@@ -34,6 +37,7 @@
 #include "backend/InventoryErrors.h"
 #include "backend/LaunchSupport.h"
 #include "backend/LaunchPreparation.h"
+#include "backend/LaunchProgress.h"
 #include "backend/NameHelperStart.h"
 #include "backend/LauncherSelection.h"
 #include "backend/SaveProfiles.h"
@@ -3655,6 +3659,16 @@ public:
             lastError_ = "Rocket League's game folder was not found. Select its folder in Settings before launching. [RS-F02]";
             return false;
         }
+        // Nothing of UE3 Ray Marched or UE3 Ray Tracing may be in the way of a start with the anti-cheat.
+        const auto engineStyle = LoadEngineStyle();
+        if (!RemoveOfflineGraphics(launchRoot)) {
+            lastError_ = "RocketSwap's lighting file is still in Rocket League's Binaries\\Win64 folder. Delete d3d11.dll there and try again.";
+            return false;
+        }
+        launchProgress.Start(launch_step::Menu);
+        // UE3 Style is applied on top of everything else, so undo it first.
+        const auto styleRecovery = RestoreEngineStyle(ExecutableFolder() / L"assets");
+        if (!styleRecovery.first) { lastError_ = styleRecovery.second; return false; }
         const auto inventoryRecovery = RestoreNativeInventory(ExecutableFolder() / L"assets");
         if (!inventoryRecovery.first) { lastError_ = inventoryRecovery.second; return false; }
         const auto pingRecovery = RestoreNativePing(ExecutableFolder() / L"assets");
@@ -3755,6 +3769,24 @@ public:
         if (!nativeInventory.first) { lastError_ = nativeInventory.second; rollbackNameProxy(); return false; }
         if (!nativePing.first) { lastError_ = nativePing.second; rollbackNameProxy(); return false; }
         if (!nativeAvatar.first) { lastError_ = nativeAvatar.second; rollbackNameProxy(); return false; }
+
+        // Last layer on the arenas and Startup.upk. It only changes the look, so
+        // a failure is reported and the game still starts.
+        bool rollbackStyle = true;
+        struct StyleGuard {
+            bool& rollback;
+            ~StyleGuard() { if (rollback) RestoreEngineStyle(ExecutableFolder() / L"assets"); }
+        } styleGuard{rollbackStyle};
+        if (LoadEngineStyle().enabled) {
+            launchProgress.Start(launch_step::Style);
+            rs::ui::LogInfo("UE3 Style", "Preparing the arenas. The first launch takes a bit longer.");
+        }
+        const auto style = PrepareEngineStyle(launchRoot, assetsRoot, [](float done) { launchProgress.Part(done); });
+        if (!style.first || style.second.rfind("UE3 Style was not prepared", 0) == 0)
+            rs::ui::LogWarningDetailed("UE3 Style",
+                "UE3 Style was skipped for this launch. Rocket League starts with its normal look.", style.second);
+        else if (!style.second.empty())
+            rs::ui::LogInfo("UE3 Style", style.second);
 
         // Arm the shared launch-scoped Epic display proxy when Name Spoofing or
         // Fake Friends has an active rule. The helper reads per-user config
@@ -3954,26 +3986,44 @@ public:
                                           // Match the original C# launcher flow.
                                           ? L"com.epicgames.launcher://apps/Sugar?action=launch&silent=true"
                                           : L"heroic://launch/rocket-league";
+        if (engineStyle.Offline()) {
+            if (!ArmOfflineGraphics(launchRoot, engineStyle, lastError_)) { rollbackNameProxy(); return false; }
+            // Each launcher's own start without the anti-cheat. Epic accepts no extra arguments in a link,
+            // so -noeac goes into its launch options, or the player picks it there.
+            if (platform == LaunchPlatform::Steam) target = L"steam://launch/252950/option1";
+            else if (platform != LaunchPlatform::Epic) target = L"heroic://launch?appName=Sugar&runner=legendary&arg=-noeac";
+        }
+        launchProgress.Start(launch_step::Epic);
+        std::string notice;
+        const auto epicPlan = BeginEpicLaunch(platform == LaunchPlatform::Epic, engineStyle.Offline(), engineStyle.epicAuto, notice);
+        struct EpicLaunch { bool started = false; ~EpicLaunch() { EndEpicLaunch(started); } } epicLaunch;
+        if (epicPlan == EpicPlan::Pick) target = L"com.epicgames.launcher://";
+        launchProgress.Start(launch_step::Start);
         // Launcher protocols are the supported ownership-aware way to start
         // Rocket League. Steam accepts launch options after the URL; Epic and
         // Heroic own their argument forwarding and are opened without a fake
         // command-line parameter.
         const std::wstring wideArgs = Wide(arguments);
         const wchar_t* parameters =
-            platform == LaunchPlatform::Steam && !wideArgs.empty() ? wideArgs.c_str() : nullptr;
-        const HINSTANCE result =
-            ShellExecuteW(nullptr, L"open", target, parameters, nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<INT_PTR>(result) <= 32) {
+            platform == LaunchPlatform::Steam && !wideArgs.empty() && !engineStyle.Offline() ? wideArgs.c_str() : nullptr;
+        // Epic was closed, so this also opens Epic.
+        const bool opened = (epicPlan == EpicPlan::Restarted && OpenAsPlayer(target)) ||
+            reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target, parameters, nullptr, SW_SHOWNORMAL)) > 32;
+        if (!opened) {
             lastError_ = "Windows could not open the selected launcher. Verify it is installed and associated with its launch protocol.";
+            if (engineStyle.Offline()) RemoveOfflineGraphics(launchRoot);
             rollbackNameProxy();
             return false;
         }
+        epicLaunch.started = true;
+        lastError_ = notice;  // the launch goes on
         { std::scoped_lock lock(stateMutex_); preferred_ = platform; }  // Launch thread; the UI also reads it.
         // From here the branded files belong to the live launch session. The
         // application/game-exit watchdog owns their eventual restoration.
         rollbackIntroBranding = false;
         rollbackMenuTicker = false;
         rankGuard.rollback = false;
+        rollbackStyle = false;
         rollbackAvatar = false;
         rollbackPing = false;
         rollbackInventory = false;
@@ -3982,6 +4032,7 @@ public:
     bool RestoreIntroBranding() override { return RestoreIntroLogoFiles(lastError_); }
     bool RestoreMenuAdvertisement() override {
         lastError_.clear();
+        const auto style = RestoreEngineStyle(ExecutableFolder() / L"assets");
         const auto inventory = RestoreNativeInventory(ExecutableFolder() / L"assets");
         if (!inventory.first) { lastError_ = inventory.second; return false; }
         const auto ping = RestoreNativePing(ExecutableFolder() / L"assets");
@@ -3990,7 +4041,8 @@ public:
         if (!underglow.first) { lastError_ = underglow.second; return false; }
         const auto avatar = RestoreNativeAvatar(ExecutableFolder() / L"assets");
         if (!avatar.first) { lastError_ = avatar.second; return false; }
-        bool ok = true;
+        bool ok = style.first;
+        if (!ok) lastError_ = style.second;
         for (const auto& root : {EpicRocketLeagueRoot(), SteamRocketLeagueRoot(), ManualRocketLeagueRoot()}) {
             std::string detail;
             if (!RestoreMenuAdvertisementFile(root, detail)) {

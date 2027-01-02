@@ -1,4 +1,5 @@
 #include "backend/LaunchPreparation.h"
+#include "backend/LaunchProgress.h"
 #include "backend/LauncherSelection.h"
 #include "backend/PreparedIntroCache.h"
 #include <cassert>
@@ -6,7 +7,47 @@
 #include <stdexcept>
 #include <string>
 
+// The bar only moves forward, follows real progress and learns this PC's times.
+void LaunchProgressContract() {
+    using namespace std::chrono_literals;
+    using rs::backend::LaunchProgress;
+    const auto folder = std::filesystem::temp_directory_path() / ("rs-launch-progress-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto history = folder / "launch-times.txt";
+    const auto t = LaunchProgress::Clock::now();
+    const auto close = [](float a, float b) { return std::abs(a - b) < 0.02f; };
+    LaunchProgress progress;
+    assert(!progress.Now(t).active);
+    progress.Begin({{"one", 10.0}, {"two", 20.0}, {"three", 10.0}}, history, t);
+    assert(progress.Now(t).text == "one" && close(progress.Now(t).fraction, 0.0f));
+    assert(close(progress.Now(t + 5s).fraction, 0.125f));
+    float last = 0.0f;
+    for (int second = 0; second < 600; ++second) {  // a step that takes far longer than usual
+        const float now = progress.Now(t + std::chrono::seconds(second)).fraction;
+        assert(now >= last && now <= 0.25f + 1e-4f); last = now;
+    }
+    progress.Start("two", t + 600s);
+    progress.Part(0.5f); assert(close(progress.Now(t + 601s).fraction, 0.5f));
+    progress.Part(0.1f); assert(close(progress.Now(t + 601s).fraction, 0.5f));  // never backward
+    progress.Start("unknown", t + 602s); assert(progress.Now(t + 602s).text == "two");
+    progress.Start("three", t + 604s); assert(progress.Now(t + 604s).text == "three");
+    progress.Start("one", t + 604s); assert(progress.Now(t + 604s).text == "three");
+    progress.End(false, t + 605s); assert(!progress.Now(t + 605s).active && !std::filesystem::exists(history));
+
+    progress.Begin({{"one", 10.0}, {"two", 20.0}, {"three", 10.0}}, history, t);
+    progress.Start("two", t + 1s); progress.Start("three", t + 2s); progress.End(true, t + 10s);
+    assert(std::filesystem::exists(history));
+    progress.Begin({{"one", 10.0}, {"two", 20.0}, {"three", 10.0}, {"new", 10.0}}, history, t);
+    progress.Start("three", t + 1s); assert(close(progress.Now(t + 1s).fraction, 2.0f / 20.0f));
+    progress.End(true, t + 2s);
+    { std::ofstream(history) << "not a number\n\n-5\tone\nnan\ttwo\n1e99\tthree\n"; }
+    progress.Begin({{"one", 10.0}, {"two", 10.0}}, history, t);
+    progress.Start("two", t); assert(close(progress.Now(t).fraction, 0.5f));
+    progress.End(false, t);
+    std::filesystem::remove_all(folder);
+}
+
 int main() {
+    LaunchProgressContract();
     bool launched=false; int cleanup=0;
     auto ok=rs::backend::PrepareLaunch([]{return std::string{};},[]{return std::pair{true,std::string{}};},
         [&]{launched=true;return std::pair{true,std::string{}};},[&]{++cleanup;});

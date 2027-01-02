@@ -430,6 +430,15 @@ const char* PathData(Icon icon) {
         case Icon::Gift:
             return "M4 8h16v4H4V8ZM5.5 12v8.5h13V12M12 8v12.5"
                    "M12 8C11 4.5 8.5 3 7.25 4.25C6 5.5 7.5 8 12 8M12 8C13 4.5 15.5 3 16.75 4.25C18 5.5 16.5 8 12 8";
+        case Icon::Unreal:  // the ring, then the letter
+            return "M22.9 12a10.9 10.9 0 1 1-21.8 0 10.9 10.9 0 1 1 21.8 0Z"
+                   "M11.84 5.2 10.77 6.1 10.49 6.61 10.37 7.17 10.48 7.98 10.76 8.43 11.02 8.5 11.29 8.37 "
+                   "11.33 15.2 11.5 15.46 11.99 15.79 12.52 15.79 13.16 15.57 13.89 15.03 13.82 9.11 13.66 "
+                   "8.57 13.09 7.98 14.42 8.27 15.6 7.34 16.47 6.83 18.77 5.95 17.63 6.94 16.89 8.15 16.76 "
+                   "9.43 16.75 11.3 16.82 15.11 17.16 15.34 17.96 15.2 18.69 14.79 19.84 13.79 18.93 15.28 "
+                   "18.02 16.44 16.98 17.49 15.78 18.39 14.25 17.16 12.59 18.8 9.78 18.02 8.52 17.33 7.78 "
+                   "16.66 7.42 16.25 8.21 16.34 8.52 15.97 8.51 10.26 8.02 9.98 6.92 10.5 6 11.33 5.21 12.29 "
+                   "4.16 13.97 4.44 12.2 4.71 11.4 5.53 9.95 6.58 8.65 7.79 7.49 9.15 6.51Z";
         case Icon::Heart:
             return "M20.84 4.61C18.89 2.66 15.73 2.66 13.78 4.61L12 6.39L10.22 4.61"
                    "C8.27 2.66 5.11 2.66 3.16 4.61C1.21 6.56 1.21 9.72 3.16 11.67"
@@ -791,7 +800,7 @@ void Draw(ImDrawList* drawList, Icon icon, const ImVec2& topLeft, float size, Im
             transformed.push_back(screen);
         }
         if (transformed.size() < 2) continue;
-        if (icon == Icon::Presets && subPath.closed) {
+        if (subPath.closed && (icon == Icon::Presets || (icon == Icon::Unreal && &subPath != &glyph->subPaths.front()))) {
             drawList->AddConcavePolyFilled(transformed.data(),
                                            static_cast<int>(transformed.size()), color);
             continue;

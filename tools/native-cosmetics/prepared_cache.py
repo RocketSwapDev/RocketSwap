@@ -19,23 +19,41 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+# Written into the packaged helper by its .spec file.
+IDENTITY_FILE = 'implementation.txt'
+# These never make a file that is cached here: UE3 Style has its own cache.
+NOT_BUILDERS = ('engine_style.py',)
+
+
+def source_identity(tools):
+    """Hash of every module that can change a prepared file."""
+    value = hashlib.sha256()
+    for folder in ('native-cosmetics', 'CarColorsRuntime', 'live-preset-ui', 'menu-ticker-runtime', 'custom-texture-runtime/Backend'):
+        for path in sorted((Path(tools) / folder).glob('*.py')):
+            if path.name in NOT_BUILDERS or path.name.startswith(('test_', 'benchmark_')):
+                continue
+            # A checkout with other line endings is the same code.
+            value.update((folder + '/' + path.name).encode() + b'\0')
+            value.update(hashlib.sha256(path.read_bytes().replace(b'\r\n', b'\n')).digest())
+    return value.hexdigest()
+
+
 def implementation():
     global _IMPL_HASH
     if _IMPL_HASH is not None:
         return _IMPL_HASH
-    # Frozen Python modules live inside this executable. Include external ABCs
-    # explicitly at the call site. Source builds include every local patcher.
-    if getattr(sys, 'frozen', False):
-        _IMPL_HASH = digest(sys.executable)
-        return _IMPL_HASH
+    # The packaged helper carries the hash of its own source, so a RocketSwap update
+    # that doesn't change a builder keeps what was prepared before it. Include
+    # external ABCs explicitly at the call site.
     root = Path(__file__).resolve().parent
-    value = hashlib.sha256()
-    paths = list(root.glob('*.py'))
-    for folder in ('CarColorsRuntime', 'live-preset-ui', 'menu-ticker-runtime'):
-        paths.extend((root.parent / folder).glob('*.py'))
-    for path in sorted(paths):
-        value.update(path.name.encode()); value.update(bytes.fromhex(digest(path)))
-    _IMPL_HASH = value.hexdigest()
+    if getattr(sys, 'frozen', False):
+        try:
+            text = (root / IDENTITY_FILE).read_text('ascii').strip()
+        except (OSError, ValueError):
+            text = ''
+        _IMPL_HASH = text if len(text) == 64 else digest(sys.executable)
+    else:
+        _IMPL_HASH = source_identity(root.parent)
     return _IMPL_HASH
 
 

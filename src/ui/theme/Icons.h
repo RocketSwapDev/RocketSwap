@@ -107,6 +107,7 @@ enum class Icon {
     Layers,
     EyeOff,
     Gift,  // Crates
+    Unreal,  // Unreal Engine
     COUNT_
 };
 

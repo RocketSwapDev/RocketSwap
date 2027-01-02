@@ -30,7 +30,7 @@
 Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
 
 > [!IMPORTANT]
-> RocketSwap is a fan-made project. It is **not affiliated with, endorsed by or supported by Psyonix or Epic Games**. Rocket League and its items are trademarks of their owners. RocketSwap changes game files and memory on your own computer: use it at your own risk, and only with a copy of the game you own.
+> RocketSwap is a fan-made project. It is **not affiliated with, endorsed by or supported by Psyonix or Epic Games**. Rocket League, its items, Unreal Engine and their logos are trademarks of their owners. RocketSwap changes game files and memory on your own computer: use it at your own risk, and only with a copy of the game you own.
 
 <p align="center"><img src=".github/readme/divider.svg" width="100%" alt=""></p>
 
@@ -105,6 +105,10 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
       ✅ <b>Custom Quick Chats</b> — keyboard &amp; controller binds<br>
       ✅ <b>Custom Sounds</b> — goal, crossbar &amp; flip reset MP3s<br>
       🔬 <b>Match Map</b> — play matches on your chosen arena<br>
+      🔬 <b>UE3 Style</b> — tall 3D grass &amp; film colors inspired by Unreal Engine 6<br>
+      💡 <b>UE3 Ray Marched</b> — Unreal Engine 6 inspired light, shadows &amp; reflections, offline only<br>
+      💡 <b>UE3 Ray Tracing</b> — the same with real ray traced light &amp; shadows, offline only &amp; extremely demanding<br>
+      🔼 <b>Upscaling</b> — more FPS for both with AMD FSR 3, on every graphics card<br>
       🔬 <b>Invite by Epic ID</b> · <b>Auto GG</b> · <b>Hide Demo Smoke &amp; BOOM! Text</b>
     </td>
   </tr>
@@ -243,7 +247,7 @@ Bug reports, fixes and new features are welcome. Please read **[CONTRIBUTING.md]
 
 ## License
 
-RocketSwap is licensed under the **GNU General Public License v3.0**: see [LICENSE](LICENSE). Third-party code keeps its own license: Dear ImGui, nlohmann/json and miniz in `third_party/` (all MIT), and the notices in `assets/licenses/`. Offline bot matches are powered by **[RLBot](https://rlbot.org)** ([github.com/RLBot](https://github.com/RLBot), MIT License — see `assets/licenses/RLBot.LICENSE.txt`).
+RocketSwap is licensed under the **GNU General Public License v3.0**: see [LICENSE](LICENSE). Third-party code keeps its own license: Dear ImGui, nlohmann/json and miniz in `third_party/`, AMD's FidelityFX Super Resolution 3 in `tools/offline-graphics/fsr/amd` (all MIT), and the notices in `assets/licenses/`. Offline bot matches are powered by **[RLBot](https://rlbot.org)** ([github.com/RLBot](https://github.com/RLBot), MIT License — see `assets/licenses/RLBot.LICENSE.txt`).
 
 The artwork in `.github/readme` was made for this repository. RocketSwap is not affiliated with Psyonix or Epic Games.
 

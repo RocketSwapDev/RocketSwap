@@ -268,11 +268,26 @@ def relocated_cooked(recorded, game=None):
     return None
 
 
+def restore_engine_style(state, records, token):
+    """Undo UE3 Style first: it edits arenas and Startup.upk on top of every other session."""
+    layer=state.parent/'EngineStyle'
+    if state.name==layer.name or not (layer/'session.json').exists(): return
+    # The watcher of an older session must not undo what the next launch applied.
+    if token is not None and records.get('token')!=token: return
+    import engine_style
+    try: engine_style.restore(layer)
+    except (OSError,ValueError): pass   # kept and reported by its own recovery
+
+
 def restore(state, token=None, game=None):
     closed()
     journal=state/'session.json'
     if not journal.exists(): return
     records=json.loads(journal.read_text(encoding='utf-8'))
+    if records.get('kind') == 'engineStyle':
+        import engine_style
+        return engine_style.restore(state,token)
+    restore_engine_style(state,records,token)
     if records.get('kind') == 'appearance':
         import appearance
         appearance.restore(state,token)
@@ -574,6 +589,7 @@ def failure_reason(error, args):
     stage = 'restore' if args.restore else 'import' if getattr(args, 'import_car', None) else 'prepare'
     session = ('inventory' if args.inventory else 'ping' if args.ping else 'underglow' if args.underglow else
                'wheel_trim' if args.wheel_trim else 'custom_cars' if args.custom_cars else
+               'engine_style' if getattr(args, 'engine_style', False) else
                'appearance' if args.appearance else 'match_map' if getattr(args, 'match_map', False) else 'avatar')
     parts = ['stage=' + stage, 'session=' + session, 'reason=' + type(error).__name__]
     if isinstance(error, OSError):
@@ -609,6 +625,7 @@ def main():
     parser.add_argument('--wheel-trim',action='store_true')
     parser.add_argument('--appearance',action='store_true')
     parser.add_argument('--match-map',action='store_true')
+    parser.add_argument('--engine-style',action='store_true')
     parser.add_argument('--aerial-trainer',action='store_true')
     parser.add_argument('--import-car',type=Path)
     parser.add_argument('--developer-titles',action='store_true')
@@ -641,10 +658,13 @@ def main():
             message = 'Imported '+str(len(cars))+' custom car model(s).'
         elif args.restore:
             retired=restore_coordinated(args.state,game=args.game)
-            message='Original match maps restored.' if args.match_map else 'Original freeplay files restored.' if args.aerial_trainer else 'Original wheel materials restored.' if args.wheel_trim else 'Original car files restored.' if args.custom_cars else 'Original inventory files restored.' if args.inventory else 'Original ping files restored.' if args.ping else 'Original underglow files restored.' if args.underglow else 'Original profile pictures restored.'
+            message='Original arenas restored.' if args.engine_style else 'Original match maps restored.' if args.match_map else 'Original freeplay files restored.' if args.aerial_trainer else 'Original wheel materials restored.' if args.wheel_trim else 'Original car files restored.' if args.custom_cars else 'Original inventory files restored.' if args.inventory else 'Original ping files restored.' if args.ping else 'Original underglow files restored.' if args.underglow else 'Original profile pictures restored.'
             if retired:
                 message+=(' The game folder from the earlier session no longer has '+', '.join(retired)+
                           ', so there was nothing to restore there. If the game looks wrong, verify its files in Epic or Steam.')
+        elif args.engine_style:
+            import engine_style
+            message=engine_style.prepare(args)
         elif args.match_map:
             import match_map
             message=match_map.prepare(args)

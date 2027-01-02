@@ -32,6 +32,7 @@ int main() {
         {"Restore verification failed: TAGame.upk does not match the immutable pre-swap backup.", "RS-R01"},
         {"The game package changed outside avatar preparation; it was preserved: TAGame.upk", "RS-R02"},
         {"The game package changed outside the color session; the saved backup was retained", "RS-R02"},
+        {"A UE3 Style file changed elsewhere; its backup was kept: Park_P.upk", "RS-R02"},
         {"The immutable TAGame.upk backup failed its SHA-256 check. No game file was changed.", "RS-R03"},
         {"Avatar recovery backup failed verification", "RS-R03"},
         {"Fennec: Two pack fields resolve to the same texture. Use the pack's original compatible decal material. (Decrypting skin_grain_complexity_home_SF.upk)", "RS-T01"},

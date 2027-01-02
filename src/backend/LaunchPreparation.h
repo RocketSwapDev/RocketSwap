@@ -30,7 +30,7 @@ std::pair<bool,std::string> PrepareLaunch(Titles titles,Items items,Launch launc
         if(!catalogError.empty()) return failed(catalogError);
         const auto launched=launch();
         if(!launched.first) return failed(launched.second);
-        return {true,{}};
+        return {true,launched.second};  // a warning, or nothing
     } catch (const std::exception& error) {
         return failed(std::string("Launch preparation stopped unexpectedly. Restart RocketSwap and retry. [RS-L01]\nTechnical cause:\n")+error.what());
     } catch (...) {

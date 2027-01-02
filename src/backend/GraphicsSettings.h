@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -13,7 +14,8 @@ namespace fs = std::filesystem;
 inline constexpr std::array keys{
     "DynamicShadows", "MotionBlur", "DepthOfField", "AmbientOcclusion", "Bloom",
     "bAllowLightShafts", "LensFlares", "Distortion", "UseVsync",
-    "ScreenPercentage", "DetailMode", "ParticleLODBias", "MaxAnisotropy"
+    "ScreenPercentage", "DetailMode", "ParticleLODBias", "MaxAnisotropy",
+    "bAllowHighQualityMaterials"
 };
 using Values = std::array<std::string, keys.size()>;
 
@@ -72,8 +74,25 @@ inline Values Preset(int index) {
     v[11] = index <= 2 ? "1" : "0";
     v[12] = index == 1 ? "1" : index == 2 ? "4" : index == 3 ? "8" : "16";
     if (index >= 3) v[0] = v[7] = "True";
-    if (index == 4) v[2] = v[3] = v[4] = v[5] = v[6] = "True";
+    if (index == 4) v[2] = v[3] = v[4] = v[5] = v[6] = v[13] = "True";
     return v;
+}
+
+inline constexpr int kMaxPreset = 4;  // Ultra
+
+inline bool On(const std::string& value) { return _stricmp(value.c_str(), "True") == 0 || value == "1"; }
+
+// True when every setting that changes how the game looks is at its best.
+// Motion blur and VSync are taste, so they don't count.
+inline bool Maxed(const Values& current) {
+    const auto best = Preset(kMaxPreset);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        if (current[i].empty() || i == 1 || i == 8) continue;
+        if (i < 9 || i == 13 ? On(best[i]) && !On(current[i]) :
+            i == 11 ? std::atof(current[i].c_str()) > std::atof(best[i].c_str()) :
+                      std::atof(current[i].c_str()) < std::atof(best[i].c_str())) return false;
+    }
+    return true;
 }
 
 struct Config {

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include "app/DiagnosticReporting.h"
 #include "backend/LaunchPreparation.h"
+#include "backend/LaunchProgress.h"
 #include "backend/LaunchSupport.h"
 #include "backend/SaveProfiles.h"
 #include "backend/SkippedFeature.h"
@@ -13,8 +14,11 @@
 #include "backend/MatchMap.h"
 #include "backend/WheelTrim.h"
 #include "backend/Appearance.h"
+#include "backend/EngineStyle.h"
+#include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "ui/pages/CustomTexturesPage.h"
+#include "ui/pages/UnrealEnginePage.h"
 #include "update/GameKeys.h"
 #include <cmath>
 #include <cstdio>
@@ -28,6 +32,8 @@
 #include "ui/components/Button.h"
 #include "app/Localization.h"
 #include "ui/components/Checkbox.h"
+#include "ui/components/GraphicsPanel.h"
+#include "ui/components/GraphicsPrompt.h"
 #include "ui/components/PageHeader.h"
 #include "ui/components/Panel.h"
 #include "ui/components/StatusBadge.h"
@@ -54,10 +60,10 @@ bool GameProcessRunning() {
     CloseHandle(snapshot); return found;
 }
 // Watches for the game after the launcher accepted the request (RS-L05).
-std::shared_ptr<std::atomic<int>> WatchGameStart() {
+std::shared_ptr<std::atomic<int>> WatchGameStart(int seconds) {
     auto state = std::make_shared<std::atomic<int>>(0);
-    std::thread([state] {
-        for (int second = 0; second < kGameStartWaitSeconds; ++second) {
+    std::thread([state, seconds] {
+        for (int second = 0; second < seconds; ++second) {
             if (GameProcessRunning()) { state->store(1); return; }
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
@@ -178,14 +184,27 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
         try { result=launchTask_.get(); }
         catch (...) { result={false,"Launch preparation stopped unexpectedly. Restart RocketSwap and retry. [RS-L01]"}; }
         launching_ = false;
+        backend::launchProgress.End(result.first);
         if (result.first) {
             lastLaunchError_.clear();
             launchLockedUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             watchedLauncher_ = backend::PlatformLabel(context.state->launch.platform);
-            gameStartWatch_ = WatchGameStart();
-            if (!result.second.empty()) {
+            epicPlan_ = backend::LastEpicPlan();
+            gameStartWait_ = epicPlan_ == backend::EpicPlan::Normal ? kGameStartWaitSeconds : 180;
+            gameStartWatch_ = WatchGameStart(gameStartWait_);
+            const bool pick = epicPlan_ == backend::EpicPlan::Pick;
+            if (pick && !result.second.empty())
+                LogWarning("Launch", "RocketSwap could not switch the anti-cheat in Epic for you. " + result.second);
+            if (!result.second.empty() && !pick) {
                 LogWarning("Launch", result.second);
                 PushToast(ToastTone::Warning, "Rocket League is starting", result.second);
+            } else if (pick) {
+                LogInfo("Launch", std::string(backend::LoadEngineStyle().Name()) + " is ready. In Epic, open your Library, click the three dots on Rocket League and pick \"Launch without Anti-Cheat\".");
+                PushToast(ToastTone::Info, "One click left in Epic",
+                          "Library > three dots on Rocket League > Launch without Anti-Cheat");
+            } else if (epicPlan_ == backend::EpicPlan::Restarted) {
+                LogInfo("Launch", "Epic is restarting and then opens Rocket League.");
+                PushToast(ToastTone::Success, "Epic is restarting", "It opens Rocket League by itself. This takes a little longer.");
             } else {
                 LogInfo("Launch", "Rocket League launch request was sent successfully.");
                 PushToast(ToastTone::Success, "Rocket League is starting",
@@ -202,9 +221,9 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
     }
     // RS-L05: the launcher accepted the request but the game never started.
     if (gameStartWatch_ && gameStartWatch_->load() != 0) {
-        if (gameStartWatch_->load() == 2) {
+        if (gameStartWatch_->load() == 2 && epicPlan_ != backend::EpicPlan::Pick) {
             LogWarningDetailed("Launch", kGameNotStarted,
-                GameNotStartedTechnical(watchedLauncher_, kGameStartWaitSeconds));
+                GameNotStartedTechnical(watchedLauncher_, gameStartWait_));
             lastLaunchError_ = kGameNotStarted;
             app::RequestWindowAttention();
             PushToast(ToastTone::Warning, "Rocket League did not start", kGameNotStarted);
@@ -277,10 +296,31 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 draw::TextWrappedHeight(type::Role::Body, copyWidth, detail.c_str());
             const float bodyHeight = stacked ? copyHeight + m.xl + actionHeight :
                 std::max(copyHeight, actionHeight);
-            const ImRect hero = TakeTop(area, std::ceil(bodyHeight + m.x3l * 2.0f));
+            // The launch step and its bar, until the game opens.
+            auto progress = launching_ ? backend::launchProgress.Now() : backend::LaunchProgress::View{};
+            if (!launching_ && gameStartWatch_) progress = {true,
+                epicPlan_ == backend::EpicPlan::Pick ? "Now in Epic: Library > three dots on Rocket League > Launch without Anti-Cheat" :
+                epicPlan_ == backend::EpicPlan::Restarted ? "Epic is restarting, then Rocket League opens" : "Waiting for Rocket League to open", 1.0f};
+            const float barHeight = std::round(6.0f * scale);
+            const float progressHeight = progress.active ? m.xl + type::LineHeight(type::Role::Secondary) + m.sm + barHeight : 0.0f;
+            const ImRect hero = TakeTop(area, std::ceil(bodyHeight + progressHeight + m.x3l * 2.0f));
             ImDrawList* dl = ImGui::GetWindowDrawList();
             draw::Panel(dl, hero, c.surfaceRaised, c.border, m.radiusXl);
-            const ImRect inner = Inset(hero, m.x3l);
+            ImRect inner = Inset(hero, m.x3l);
+            if (progress.active) {
+                const ImRect bar(inner.Min.x, inner.Max.y - barHeight, inner.Max.x, inner.Max.y);
+                const ImRect line(inner.Min.x, bar.Min.y - m.sm - type::LineHeight(type::Role::Secondary), inner.Max.x, bar.Min.y - m.sm);
+                const std::string percent = launching_ ? std::to_string(static_cast<int>(progress.fraction * 100.0f)) + "%" : std::string{};
+                const float percentWidth = draw::TextSize(type::Role::Secondary, percent.c_str()).x;
+                draw::TextIn(dl, type::Role::Secondary, ImRect(line.Min, ImVec2(line.Max.x - percentWidth - m.md, line.Max.y)),
+                             c.textPrimary, app::Tr(progress.text.c_str()));
+                draw::TextIn(dl, type::Role::Secondary, ImRect(ImVec2(line.Max.x - percentWidth, line.Min.y), line.Max),
+                             c.textSecondary, percent.c_str());
+                dl->AddRectFilled(bar.Min, bar.Max, c.border, barHeight * 0.5f);
+                dl->AddRectFilled(bar.Min, ImVec2(bar.Min.x + std::max(barHeight, bar.GetWidth() * progress.fraction), bar.Max.y),
+                                  c.accent, barHeight * 0.5f);
+                inner.Max.y -= progressHeight;
+            }
             ImRect action = stacked ? LeftCenter(inner, ImVec2(actionWidth, actionHeight)) :
                 RightCenter(inner, ImVec2(actionWidth, actionHeight));
             if (stacked) action = Offset(action, 0.0f, inner.Max.y - action.Max.y);
@@ -303,7 +343,24 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 launching_ ? app::Tr("Preparing launch...") : launchLocked ? app::Tr("Starting...") :
                 app::Tr("Launch game");
             action.Max.x -= m.sm;
-            if (Button("##launchGame", action, launchLabel, launch)) {
+            bool start = Button("##launchGame", action, launchLabel, launch);
+            if (start) {
+                try { SwitchEngineGraphics(game.running); }
+                catch (const std::exception& e) { PushToast(ToastTone::Warning, "Graphics settings", e.what()); }
+            }
+            if (start && GraphicsPromptNeeded()) {
+                OpenGraphicsPrompt();
+                start = false;
+            }
+            switch (DrawGraphicsPrompt(game.running)) {
+                case GraphicsPromptChoice::Launch: start = !launch.disabled; break;
+                case GraphicsPromptChoice::Settings:
+                    context.state->Navigate(app::PageId::UnrealEngine);
+                    context.requestedSection = UnrealEnginePage::GraphicsTab;
+                    break;
+                case GraphicsPromptChoice::None: break;
+            }
+            if (start) {
                 lastLaunchError_.clear();
                 ClearConsole();
                 LogInfo("Launch", std::string("Preparing Rocket League through ") +
@@ -318,6 +375,17 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 const bool launchWithJoyToKey = launcher->JoyToKeyInstalled() &&
                                                 launcher->JoyToKeyEnabled();
                 launching_ = true;
+                {
+                    namespace step = backend::launch_step;
+                    std::vector<backend::LaunchProgress::Step> steps{{step::Files, 2.0}, {step::Lobby, 12.0}, {step::Cars, 1.0},
+                        {step::Effects, 9.0}, {step::Maps, 1.0}, {step::Items, 6.0}, {step::Menu, 20.0}};
+                    if (backend::LoadEngineStyle().enabled) steps.push_back({step::Style, 12.0});
+                    if (platform == backend::LaunchPlatform::Epic) steps.push_back({step::Epic, 1.0});
+                    steps.push_back({step::Start, 2.0});
+                    wchar_t local[MAX_PATH]{};
+                    GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH);
+                    backend::launchProgress.Begin(std::move(steps), std::filesystem::path(local) / L"RocketSwapRS/launch-times.txt");
+                }
                 // Reports raised while this launch runs share one attempt ID.
                 diagnosticAttempt_ = app::BeginDiagnosticAttempt();
                 failureReported_=std::make_shared<std::atomic_bool>(false);const auto failureReported=failureReported_;
@@ -346,6 +414,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // Unwind the previous session before building the new
                             // base. Restore in reverse order: titles, custom
                             // cars, palette, then underglow.
+                            const auto recoveredStyle = backend::RestoreEngineStyle(assets);
+                            if (!recoveredStyle.first) return recoveredStyle;
                             if (!swaps->RestoreSessionFiles())
                                 return std::make_pair(false, swaps->LastError());
                             const auto recoveredTrainer = backend::RestoreAerialTrainer(assets);
@@ -374,6 +444,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                                 }
                             }
                             if (!recoveredGlow.first) return recoveredGlow;
+                            backend::launchProgress.Start(backend::launch_step::Lobby);
                             const auto underglow = backend::PrepareNativeUnderglow(std::filesystem::u8path(*gameRoot), assets);
                             if (!underglow.first) return underglow;
                             // Game files that are not a verified version (a car changed by
@@ -389,12 +460,15 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                                 else
                                     LogWarningDetailed("Underglow & Camber", skipped->message, skipped->detail);
                             }
+                            backend::launchProgress.Start(backend::launch_step::Cars);
                             const auto colors = backend::PrepareCarColors(*gameRoot, assets);
                             if (!colors.first) return colors;
                             const auto wheelTrim = backend::PrepareWheelTrim(std::filesystem::u8path(*gameRoot), assets);
                             if (!wheelTrim.first) return wheelTrim;
+                            backend::launchProgress.Start(backend::launch_step::Effects);
                             const auto appearance = backend::PrepareAppearance(std::filesystem::u8path(*gameRoot), assets);
                             if (!appearance.first) return appearance;
+                            backend::launchProgress.Start(backend::launch_step::Maps);
                             const auto customCars = backend::PrepareCustomCars(std::filesystem::u8path(*gameRoot), assets);
                             if (!customCars.first) return customCars;
                             const auto matchMap = backend::PrepareMatchMap(std::filesystem::u8path(*gameRoot), assets);
@@ -402,6 +476,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             // Applied last on TAGame.upk, so it is restored first.
                             const auto aerialTrainer = backend::PrepareAerialTrainer(std::filesystem::u8path(*gameRoot), assets);
                             if (!aerialTrainer.first) return aerialTrainer;
+                            backend::launchProgress.Start(backend::launch_step::Items);
                             if (!swaps->ApplyEquipped()) return std::make_pair(false,
                                 std::string("Items and titles could not be prepared: ") + swaps->LastError());
                             auto session = backend::PrepareRuntimeSession();
@@ -415,9 +490,11 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                             if (!swaps->VerifyEquipped())
                                 return std::make_pair(false, "Equipped swaps changed during launch preparation: " + swaps->LastError());
                             const bool ok=launcher->Launch(platform,{});
-                            return std::make_pair(ok,ok ? std::string{} : launcher->LastError()); },
+                            return std::make_pair(ok, launcher->LastError()); },
                         [titles,swaps,gameService,assets,gameRoot] {
                             titles->StopPreparedProxy();
+                            const auto engineStyle = backend::RestoreEngineStyle(assets);
+                            if (!engineStyle.first) LogError("UE3 Style", engineStyle.second);
                             if(!swaps->RestoreSessionFiles())
                                 LogErrorDetailed("Launch","Some changes could not be restored. Use Restore before trying again. [RS-L04]",swaps->LastError());
                             const auto aerialTrainer = backend::RestoreAerialTrainer(assets);

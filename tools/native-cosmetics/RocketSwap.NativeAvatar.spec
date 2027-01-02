@@ -1,14 +1,22 @@
 # -*- mode: python ; coding: utf-8 -*-
 from pathlib import Path
+import sys
 cosmetics_dir = Path(SPECPATH).resolve()
 tools_dir = cosmetics_dir.parent
+
+# Lets prepared files survive an update that doesn't change how they are made.
+sys.path.insert(0, str(cosmetics_dir))
+import prepared_cache
+identity_file = Path(workpath) / prepared_cache.IDENTITY_FILE
+identity_file.parent.mkdir(parents=True, exist_ok=True)
+identity_file.write_text(prepared_cache.source_identity(tools_dir), 'ascii')
 
 a = Analysis(
     [str(cosmetics_dir / 'native_avatar.py')],
     pathex=[str(tools_dir / name) for name in ('CarColorsRuntime', 'live-preset-ui', 'menu-ticker-runtime', 'custom-texture-runtime/Backend')],
     binaries=[],
-    datas=[(str(cosmetics_dir / name), '.') for name in ('NativeAvatar.abc', 'NativeUnderGlowStock.abc', 'DeveloperTitle.abc', 'InstantSuite.abc', 'WheelCamberBodies.json', 'WheelCamberBodiesLegacy.json', 'MatchMapStockArenas.json')],
-    hiddenimports=['match_map', 'map_merge', 'aerial_trainer'],
+    datas=[(str(cosmetics_dir / name), '.') for name in ('NativeAvatar.abc', 'NativeUnderGlowStock.abc', 'DeveloperTitle.abc', 'InstantSuite.abc', 'WheelCamberBodies.json', 'WheelCamberBodiesLegacy.json', 'MatchMapStockArenas.json')] + [(str(identity_file), '.')],
+    hiddenimports=['match_map', 'map_merge', 'aerial_trainer', 'engine_style'],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
