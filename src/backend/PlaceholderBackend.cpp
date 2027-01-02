@@ -4006,9 +4006,10 @@ public:
         const std::wstring wideArgs = Wide(arguments);
         const wchar_t* parameters =
             platform == LaunchPlatform::Steam && !wideArgs.empty() && !engineStyle.Offline() ? wideArgs.c_str() : nullptr;
-        const HINSTANCE result =
-            ShellExecuteW(nullptr, L"open", target, parameters, nullptr, SW_SHOWNORMAL);
-        if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        // Epic was closed, so this also opens Epic.
+        const bool opened = (epicPlan == EpicPlan::Restarted && OpenAsPlayer(target)) ||
+            reinterpret_cast<INT_PTR>(ShellExecuteW(nullptr, L"open", target, parameters, nullptr, SW_SHOWNORMAL)) > 32;
+        if (!opened) {
             lastError_ = "Windows could not open the selected launcher. Verify it is installed and associated with its launch protocol.";
             if (engineStyle.Offline()) RemoveOfflineGraphics(launchRoot);
             rollbackNameProxy();

@@ -20,6 +20,10 @@ bool EpicAntiCheatOff(const EpicPlace& place, bool& closed, std::string& why);
 // reopen starts Epic again in the tray when it was open.
 bool EpicAntiCheatOn(const EpicPlace& place, bool reopen, std::string& why);
 
+// Opens a program or link the way a click on the desktop does. RocketSwap runs as administrator, and
+// Epic and every game started from it would too. False when Windows Explorer isn't there to do it.
+bool OpenAsPlayer(const std::wstring& file, const std::wstring& arguments = {});
+
 enum class EpicPlan { Normal, Restarted, Pick };  // Pick: the player chooses "Launch without Anti-Cheat" in Epic
 // For one launch. Call EndEpicLaunch when it is over, also when it failed.
 EpicPlan BeginEpicLaunch(bool epic, bool offline, bool automatic, std::string& notice);

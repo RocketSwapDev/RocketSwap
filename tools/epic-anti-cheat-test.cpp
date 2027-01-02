@@ -2,6 +2,7 @@
 // Uses a pretend Epic Games Launcher in a temporary folder, never the real one.
 #include <windows.h>
 #include <shellapi.h>
+#include <tlhelp32.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -70,8 +71,20 @@ static void Texts() {
 // ---------------------------------------------------------------- the pretend launcher
 static fs::path Self() { wchar_t path[32768]{}; GetModuleFileNameW(nullptr, path, 32768); return path; }
 static void Log(const fs::path& folder, const std::string& line) { std::ofstream(folder / L"log.txt", std::ios::app) << line << '\n'; }
+static std::wstring Parent() {
+    std::wstring name; DWORD parent = 0;
+    const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    PROCESSENTRY32W entry{sizeof(entry)};
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+        if (entry.th32ProcessID == GetCurrentProcessId()) parent = entry.th32ParentProcessID;
+    for (BOOL more = Process32FirstW(snapshot, &entry); more; more = Process32NextW(snapshot, &entry))
+        if (entry.th32ProcessID == parent) name = entry.szExeFile;
+    CloseHandle(snapshot);
+    return name;
+}
 static int Launcher(const wchar_t* arguments) {
     const auto folder = Self().parent_path();
+    Log(folder, _wcsicmp(Parent().c_str(), L"explorer.exe") == 0 ? "by Explorer" : "by RocketSwap");
     const auto file = folder / L"settings.ini";
     const auto memory = Get(file);
     Log(folder, std::string("open") + (wcsstr(arguments, L"-silent") ? " silent" : ""));
@@ -123,6 +136,7 @@ static void Restarts() {
     // Put back after the game, and Epic opens in the tray.
     Check(rs::backend::EpicAntiCheatOn(place, true, why) && Get(place.settings) == original, "exactly as before");
     Check(!fs::exists(place.record) && Within([&] { return Count(folder, "open silent") == 1; }), "Epic is back in the tray");
+    std::printf("Epic was opened %s\n", Count(folder, "by Explorer") ? "through Windows Explorer" : "by RocketSwap itself");
     Check(rs::backend::EpicAntiCheatOn(place, true, why) && !Free(place.launcher) && Count(folder, "open silent") == 1, "nothing to do: Epic stays open");
 
     // The player changed the options while playing.

@@ -1,8 +1,13 @@
 #include "backend/EpicAntiCheat.h"
 
 #include <windows.h>
+#include <shlobj.h>
+#include <exdisp.h>
 #include <shellapi.h>
+#include <shldisp.h>
 #include <tlhelp32.h>
+#include <wrl/client.h>
+#undef ShellExecute  // also the name of a function in IShellDispatch2
 
 #include <atomic>
 #include <fstream>
@@ -160,6 +165,7 @@ bool CloseLauncher(const fs::path& launcher, const fs::path& settings, bool& was
     return false;
 }
 void OpenLauncher(const fs::path& launcher) {
+    if (OpenAsPlayer(launcher.wstring(), L"-silent")) return;
     std::wstring command = L"\"" + launcher.wstring() + L"\" -silent";
     STARTUPINFOW startup{sizeof(startup)}; PROCESS_INFORMATION process{};
     if (!CreateProcessW(launcher.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, launcher.parent_path().c_str(), &startup, &process)) {
@@ -224,6 +230,32 @@ void Watch(ULONGLONG patience) {
     });
 }
 }  // namespace
+
+bool OpenAsPlayer(const std::wstring& file, const std::wstring& arguments) {
+    using Microsoft::WRL::ComPtr;
+    const HRESULT ready = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+    bool opened = false;
+    {
+        ComPtr<IShellWindows> windows; ComPtr<IDispatch> desktop, background, application;
+        ComPtr<IServiceProvider> services; ComPtr<IShellBrowser> browser; ComPtr<IShellView> view;
+        ComPtr<IShellFolderViewDual> folder; ComPtr<IShellDispatch2> shell;
+        VARIANT where{}, none{}; where.vt = VT_I4; where.lVal = CSIDL_DESKTOP;
+        long window = 0;
+        if (SUCCEEDED(CoCreateInstance(CLSID_ShellWindows, nullptr, CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(&windows))) &&
+            windows->FindWindowSW(&where, &none, SWC_DESKTOP, &window, SWFO_NEEDDISPATCH, &desktop) == S_OK &&
+            SUCCEEDED(desktop.As(&services)) && SUCCEEDED(services->QueryService(SID_STopLevelBrowser, IID_PPV_ARGS(&browser))) &&
+            SUCCEEDED(browser->QueryActiveShellView(&view)) && SUCCEEDED(view->GetItemObject(SVGIO_BACKGROUND, IID_PPV_ARGS(&background))) &&
+            SUCCEEDED(background.As(&folder)) && SUCCEEDED(folder->get_Application(&application)) && SUCCEEDED(application.As(&shell))) {
+            VARIANT options{}, show{}; show.vt = VT_I4; show.lVal = SW_SHOWNORMAL;
+            options.vt = VT_BSTR; options.bstrVal = SysAllocString(arguments.c_str());
+            const BSTR name = SysAllocString(file.c_str());
+            opened = SUCCEEDED(shell->ShellExecute(name, options, none, none, show));
+            SysFreeString(name); VariantClear(&options);
+        }
+    }
+    if (SUCCEEDED(ready)) CoUninitialize();
+    return opened;
+}
 
 bool FindEpic(EpicPlace& place, std::string& why) {
     wchar_t command[32768]{}; DWORD size = sizeof(command); int count = 0;
