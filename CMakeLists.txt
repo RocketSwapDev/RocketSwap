@@ -124,7 +124,7 @@ set(offline_gen "${CMAKE_CURRENT_BINARY_DIR}/offline-graphics")
 file(MAKE_DIRECTORY "${offline_gen}")
 set(offline_index "")
 set(offline_headers "")
-foreach(shader PrepareCamera Distance DistanceMsaa Match Shrink Normals Bounce Merge Reflect Settle Blur GlowDown GlowUp Mood Beams Compose Remember)
+foreach(shader PrepareCamera Distance DistanceMsaa Match Shrink Normals Bounce Merge Reflect Settle Blur GlowDown GlowUp Mood Beams Compose Remember Upscale Finish)
     set(entry ${shader})
     set(define "")
     if(shader STREQUAL "DistanceMsaa")
@@ -139,14 +139,20 @@ foreach(shader PrepareCamera Distance DistanceMsaa Match Shrink Normals Bounce M
 endforeach()
 file(GENERATE OUTPUT "${offline_gen}/shaders.h" CONTENT "${offline_index}")
 set(ray_index "")
-foreach(shader PlaceCorners PlaceChecks ShareCamera)
+foreach(shader PlaceCorners PlaceChecks ShareCamera MoveVs MovePs)
+    set(model cs_5_0)
+    if(shader STREQUAL "MoveVs")
+        set(model vs_5_0)
+    elseif(shader STREQUAL "MovePs")
+        set(model ps_5_0)
+    endif()
     add_custom_command(OUTPUT "${offline_gen}/${shader}.h"
-        COMMAND "${FXC}" /nologo /T cs_5_0 /O3 /WX /E ${shader} /Vn g_${shader} /Fh "${offline_gen}/${shader}.h" "${offline_dir}/geometry.hlsl"
+        COMMAND "${FXC}" /nologo /T ${model} /O3 /WX /E ${shader} /Vn g_${shader} /Fh "${offline_gen}/${shader}.h" "${offline_dir}/geometry.hlsl"
         DEPENDS "${offline_dir}/geometry.hlsl" VERBATIM)
     string(APPEND ray_index "#include \"${shader}.h\"\n")
     list(APPEND offline_headers "${offline_gen}/${shader}.h")
 endforeach()
-foreach(shader Store Average Memorize Bounce Mirror)
+foreach(shader Store Average Memorize Bounce Mirror Look)
     add_custom_command(OUTPUT "${offline_gen}/Ray${shader}.h"
         COMMAND "${DXC}" -nologo -T cs_6_5 -O3 -WX -E ${shader} -Vn r_${shader} -Fh "${offline_gen}/Ray${shader}.h" "${offline_dir}/raytrace.hlsl"
         DEPENDS "${offline_dir}/raytrace.hlsl" VERBATIM)

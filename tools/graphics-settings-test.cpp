@@ -89,6 +89,32 @@ int wmain(int argc, wchar_t** argv) {
             Check(SwitchEngine(path, store, false, false) == EngineSwitch::None);
             fs::remove_all(folder / L"engines");
         }
+        // Upscaling lowers the render scale for one start of the game and puts the player's own back.
+        {
+            const auto note = folder / L"scale/render-scale.json";
+            const auto scale = [&] { Config c; c.Load(path); return c.current[kRenderScale]; };
+            const std::string ini = "[SystemSettings]\r\nBloom=False\r\nScreenPercentage=85.000000\r\nResX=1920\r\n";
+            const auto put = [&](const std::string& text) { std::ofstream(path, std::ios::binary | std::ios::trunc) << text; };
+            put(ini);
+            RestoreScale(path, note);
+            Check(Read(path) == ini);
+            LowerScale(path, note, 67);
+            Check(scale() == "67.000000" && fs::exists(note));
+            LowerScale(path, note, 50);                       // a second start without a clean-up in between
+            Check(scale() == "50.000000");
+            RestoreScale(path, note);
+            Check(Read(path) == ini && !fs::exists(note));
+            LowerScale(path, note, 58);                       // the player picks another one in the game
+            auto own = Read(path); own.replace(own.find("58.000000"), 9, "90.000000"); put(own);
+            RestoreScale(path, note);
+            Check(Read(path) == own && !fs::exists(note));
+            for (const char* bad : {"{broken", "[]", R"({"before":5,"used":"90.000000"})", R"({"before":"x\ny","used":"90.000000"})", R"({"before":"9999","used":"90.000000"})"}) {
+                std::ofstream(note, std::ios::trunc) << bad;
+                RestoreScale(path, note);
+                Check(Read(path) == own && !fs::exists(note));
+            }
+            fs::remove_all(folder / L"scale");
+        }
         fs::remove(config.Backup());
         if (argc == 2) {
             const auto original = Read(argv[1]);

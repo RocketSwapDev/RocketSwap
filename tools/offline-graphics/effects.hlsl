@@ -10,10 +10,12 @@ cbuffer Settings : register(b0) {
     float Saturation; float Contrast; float Exposure; uint Reset;
     float4 Projection;          // used while the game's camera is unknown: tan x, tan y, depth scale, depth offset
     uint Flipped; uint PositionAt; uint BlurStep; uint Level;
-    uint CameraAt; uint Scale; uint LightKnown; uint Unused;   // Scale: the light is worked out for every pixel (1) or every second one (2)
+    uint CameraAt; uint Scale; uint LightKnown; uint Moved;     // Scale: the light is worked out for every pixel (1) or every second one (2)
+    float2 Shift; float2 DepthPart;                            // DepthPart: how much of the game's depth belongs to the picture
+    uint2 Out; uint Upscaled; uint Spare;                      // Out: the size of the window, when the picture is drawn smaller
 };
 
-struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; };
+struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; float2 shift; float2 unused; };    // shift: the picture is moved by a part of a pixel
 
 SamplerState Linear : register(s0);
 SamplerState Point : register(s1);
@@ -41,14 +43,14 @@ float2 Noise2(uint2 p, uint n) {
 }
 
 float3 Place(Camera c, float2 uv, float z) {
-    const float2 n = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    const float2 n = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - c.shift;
     return z * (c.forward + c.right * (n.x * c.tanX) + c.up * (n.y * c.tanY));
 }
 // Screen position and distance of a point relative to the camera.
 float3 Project(Camera c, float3 p) {
     const float z = dot(c.forward, p);
     const float w = max(z, 0.01);
-    return float3(dot(c.right, p) / (w * c.tanX) * 0.5 + 0.5, 0.5 - dot(c.up, p) / (w * c.tanY) * 0.5, z);
+    return float3((dot(c.right, p) / (w * c.tanX) + c.shift.x) * 0.5 + 0.5, 0.5 - (dot(c.up, p) / (w * c.tanY) + c.shift.y) * 0.5, z);
 }
 
 // ---------------------------------------------------------------- camera
@@ -74,6 +76,7 @@ void PrepareCamera() {
         c.right = float3(1, 0, 0); c.up = float3(0, 1, 0); c.forward = float3(0, 0, 1); c.position = 0;
         c.tanX = Projection.x; c.tanY = Projection.y; c.scale = Projection.z; c.offset = Projection.w;
     }
+    c.shift = Shift; c.unused = 0;
     Camera before = c;
     if (!Reset) before = CameraBefore[0];
     Cameras[0] = c; Cameras[1] = before;
@@ -99,7 +102,7 @@ void Distance(uint2 id : SV_DispatchThreadID) {
 #else
     GameDepth.GetDimensions(w, h);
 #endif
-    const float d = DEPTH(min(id * uint2(w, h) / Size, uint2(w, h) - 1));
+    const float d = DEPTH(min(uint2(id * DepthPart / Size), uint2(w, h) - 1));
     const float k = d - Cam[0].scale;
     const float z = Cam[0].offset / (abs(k) < 1e-9 ? 1e-9 : k);
     DistanceOut[id] = z > 0.0 && z < Far ? z : Far;
@@ -276,6 +279,7 @@ Texture2D<float4> Fresh : register(t3);
 Texture2D<float4> History : register(t4);
 Texture2D<float> OldZ : register(t5);
 Texture2D<float> Age : register(t6);
+Texture2D<float4> Moves : register(t7);      // where moving things were in the last picture: place, distance, and 1 if it is one
 RWTexture2D<float> AgeOut : register(u1);
 
 [numthreads(8, 8, 1)]
@@ -284,7 +288,9 @@ void Settle(uint2 id : SV_DispatchThreadID) {
     const float z = Hz[id];
     const float4 now = Fresh[id];
     if (z >= SkyAt) { LightOut[id] = now; AgeOut[id] = 0; return; }
-    const float3 was = Project(old, Place(c, (id * Scale + 0.5) / Size, z) + c.position - old.position);
+    float3 was = Project(old, Place(c, (id * Scale + 0.5) / Size, z) + c.position - old.position);
+    const float4 moved = Moved ? Moves[min(id * Scale, Size - 1)] : 0.0;
+    if (moved.w > 0.5) was = float3(moved.xy + old.shift * float2(0.5, -0.5), moved.z);
     float4 mean = 0, square = 0; float count = 0;
     for (int y = -2; y <= 2; ++y)
         for (int x = -2; x <= 2; ++x) {
@@ -300,7 +306,7 @@ void Settle(uint2 id : SV_DispatchThreadID) {
         age = Age.SampleLevel(Point, was.xy, 0) * 32.0;
         past = clamp(History.SampleLevel(Linear, was.xy, 0), mean - spread * 1.25 - 0.01, mean + spread * 1.25 + 0.01);
     }
-    age = min(age + 1.0, Level == 8 ? 12.0 : 28.0);                  // 8: so many rays that light can follow faster
+    age = min(age + 1.0, 28.0);
     LightOut[id] = lerp(past, now, 1.0 / age);
     AgeOut[id] = age / 32.0;
 }
@@ -527,7 +533,7 @@ float3 Crisp(uint2 p) {
 void Compose(uint2 id : SV_DispatchThreadID) {
     const float2 uv = (id + 0.5) / Size;
     const float z = Z[id];
-    float3 c = Relight(Expand(ToLinear(Crisp(id))), id, uv, z);
+    float3 c = Relight(Expand(ToLinear(Upscaled ? Picture[id].rgb : Crisp(id))), id, uv, z);
     c += Calm(Glow.SampleLevel(Linear, uv, 0) * (BloomStrength * 0.10 * Night()), 0.05 + 1.2 * MoodNow[0]);
     c = lerp(c, Grade(c, uv, z), GradeStrength);
     const float noise = (Noise(id, Frame) - 0.5) / 255.0;            // hides color steps in dark skies
@@ -546,3 +552,76 @@ void Remember(uint2 id : SV_DispatchThreadID) {
     }
     Keep[id] = min(c, 24.0);
 }
+
+// ---------------------------------------------------------------- from the small picture to the whole window
+// Every picture is moved by another part of a pixel. Over several pictures each pixel of the window gets its own sample,
+// and what moved is followed back to where it was.
+Texture2D<float4> BigBefore : register(t4);  // the last finished picture. a: how much it already knows
+
+float3 ToYcc(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
+float3 FromYcc(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+// Sharper than the plain mix of four pixels, so moving pictures don't get blurry.
+float4 Sharp(Texture2D<float4> image, float2 uv, float2 size) {
+    const float2 at = uv * size, mid = floor(at - 0.5) + 0.5, f = at - mid;
+    const float2 a = f * (-0.5 + f * (1.0 - 0.5 * f)), b = 1.0 + f * f * (-2.5 + 1.5 * f), c = f * (0.5 + f * (2.0 - 1.5 * f)), d = f * f * (-0.5 + 0.5 * f);
+    const float2 bc = b + c, low = (mid - 1.0) / size, centre = (mid + c / bc) / size, high = (mid + 2.0) / size;
+    float4 sum = image.SampleLevel(Linear, centre, 0) * (bc.x * bc.y);
+    sum += image.SampleLevel(Linear, float2(centre.x, low.y), 0) * (bc.x * a.y) + image.SampleLevel(Linear, float2(low.x, centre.y), 0) * (a.x * bc.y);
+    sum += image.SampleLevel(Linear, float2(high.x, centre.y), 0) * (d.x * bc.y) + image.SampleLevel(Linear, float2(centre.x, high.y), 0) * (bc.x * d.y);
+    return sum / (bc.x * bc.y + bc.x * a.y + a.x * bc.y + d.x * bc.y + bc.x * d.y);
+}
+
+[numthreads(8, 8, 1)]
+void Upscale(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0], old = Cam[1];
+    const float2 uv = (id + 0.5) / Out, move = c.shift * float2(0.5, -0.5), at = (uv + move) * Size;
+    const int2 mid = int2(floor(at)), most = int2(Size) - 1;
+    const float ratio = float(Out.x) / Size.x;
+    float3 sum = 0, mean = 0, square = 0, low = 1e9, high = -1e9; float total = 0, near = 0, close = 1e9; int2 front = clamp(mid, 0, most);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            const int2 q = clamp(mid + int2(x, y), 0, most);
+            const float3 v = ToYcc(Picture[q].rgb);
+            const float2 d = mid + int2(x, y) + 0.5 - at; const float far = dot(d, d);
+            const float w = exp(-2.3 * far);
+            sum += v * w; total += w; near = max(near, exp(-1.1 * far * ratio * ratio));
+            mean += v; square += v * v; low = min(low, v); high = max(high, v);
+            if (Z[q] < close) { close = Z[q]; front = q; }              // edges move with what is in front
+        }
+    sum /= total; mean /= 9.0;
+    const float3 spread = sqrt(max(square / 9.0 - mean * mean, 0.0));
+
+    const float2 there = (front + 0.5) / Size;
+    float3 was = Project(old, Place(c, there, close) + (close < Far * 0.99 ? c.position - old.position : 0.0));
+    was.xy -= old.shift * float2(0.5, -0.5);
+    const float4 moved = Moved ? Moves[front] : 0.0;
+    if (moved.w > 0.5) was = moved.xyz;
+    const float2 way = was.xy - (there - move), from = uv + way;
+    const float speed = length(way * Out);
+
+    float known = 0; float3 past = sum;
+    if (!Reset && all(from == saturate(from))) {
+        // Was it hidden in the last picture? Then there is nothing to go on with.
+        const float4 before = OldZ.GatherRed(Linear, from + old.shift * float2(0.5, -0.5));
+        const float off = min(min(abs(before.x - was.z), abs(before.y - was.z)), min(abs(before.z - was.z), abs(before.w - was.z)));
+        if (off < 0.05 * was.z + 6.0 || close >= Far * 0.99) {
+            const float4 b = Sharp(BigBefore, from, Out);
+            known = BigBefore.SampleLevel(Linear, from, 0).a * 32.0;
+            past = ToYcc(saturate(b.rgb));
+            // Standing pictures keep fine lines that only some of the pictures show. Moving ones must not leave trails.
+            const float slack = lerp(3.0, 1.1, saturate(speed * 1.5));
+            const float3 a = max(mean - spread * slack, low - (high - low) * (slack - 1.0) * 0.5), e = min(mean + spread * slack, high + (high - low) * (slack - 1.0) * 0.5);
+            const float3 held = clamp(past, min(a, sum), max(e, sum));
+            known *= lerp(0.5, 1.0, saturate(1.0 - Luma(abs(held - past)) * 8.0));
+            past = held;
+        }
+    }
+    const float weight = max(near, 0.04), full = lerp(12.0, 7.0, saturate(speed / 12.0));
+    const float3 now = lerp(past, sum, saturate(weight / (min(known, full) + weight)));
+    Final[id] = float4(saturate(FromYcc(now)), min(known + weight, full) / 32.0);
+}
+
+// The last step: a crisp picture in the window's own format.
+[numthreads(8, 8, 1)]
+void Finish(uint2 id : SV_DispatchThreadID) { Final[id] = float4(Crisp(id), 1); }

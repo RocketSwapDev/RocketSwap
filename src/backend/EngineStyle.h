@@ -20,6 +20,7 @@ struct EngineStyleSettings {
     int offlineQuality = 1;      // 0 Balanced, 1 High, 2 Ultra
     bool rays = false;           // ray tracing, for strong graphics cards only
     int rayQuality = 0;          // 0 High, 1 Max
+    int upscale = 0;             // 0 off, 1 Quality, 2 Balanced, 3 Performance
     bool epicAuto = true;        // RocketSwap switches the anti-cheat off and on in Epic (EpicAntiCheat.h)
     bool Offline() const { return enabled && offline; }
     bool RayTracing() const { return Offline() && rays; }
@@ -36,4 +37,8 @@ std::filesystem::path GraphicsSettingsFile();
 // Puts the chosen engine's graphics settings in place once the game is closed.
 // Throws a message for the player when it cannot.
 graphics::EngineSwitch SyncEngineGraphics(bool gameRunning);
+// Upscaling: the game draws smaller for its next start, and the player's own render scale comes back after it.
+inline constexpr int kUpscalePercent[] = {100, 67, 58, 50};
+bool LowerRenderScale(int upscale, std::string& error);
+void RestoreRenderScale();
 }

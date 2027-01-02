@@ -47,13 +47,13 @@ std::filesystem::path Notes() {
     return GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768) ? std::filesystem::path(local) / L"RocketSwapRS/OfflineGraphics" : std::filesystem::path{};
 }
 
-bool WriteSettings(const EngineStyleSettings& settings) {
+bool WriteSettings(const EngineStyleSettings& settings, bool upscale) {
     const auto folder = Notes();
     if (folder.empty()) return false;
     std::error_code ec; std::filesystem::create_directories(folder, ec);
     std::filesystem::remove(folder / L"starting", ec);
     std::ofstream out(folder / L"settings.ini", std::ios::trunc);
-    out << "enabled=1\nquality=" << (settings.rays ? 3 + settings.rayQuality : settings.offlineQuality) << '\n';
+    out << "enabled=1\nquality=" << (settings.rays ? 3 + settings.rayQuality : settings.offlineQuality) << "\nupscale=" << upscale << '\n';
     out.close();
     return !!out;
 }
@@ -98,6 +98,7 @@ void StopOfflineGraphics() {
 
 bool RemoveOfflineGraphics(const std::filesystem::path& game) {
     StopOfflineGraphics();
+    if (!game.empty() && !Look(Binaries(game) / L"RocketLeague.exe").game) try { RestoreRenderScale(); } catch (const std::exception&) {}  // tried again at the next start
     return game.empty() || offline::Remove(Binaries(game));
 }
 
@@ -113,8 +114,11 @@ bool ArmOfflineGraphics(const std::filesystem::path& game, const EngineStyleSett
         error = "Easy Anti-Cheat is still running. Close the game that uses it, wait a few seconds and try again.";
         return false;
     }
-    if (!WriteSettings(settings) || !WriteLayer(folder / offline::kParked)) {
+    std::string scaleError;
+    if (settings.upscale && !LowerRenderScale(settings.upscale, scaleError)) { error = "Upscaling could not be turned on. " + scaleError; return false; }
+    if (!WriteSettings(settings, settings.upscale > 0) || !WriteLayer(folder / offline::kParked)) {
         offline::Remove(folder);
+        if (settings.upscale) try { RestoreRenderScale(); } catch (const std::exception&) {}
         error = std::string(settings.Name()) + " could not be written to Rocket League's folder.";
         return false;
     }

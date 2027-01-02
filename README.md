@@ -108,6 +108,7 @@ Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
       🔬 <b>UE3 Style</b> — tall 3D grass &amp; film colors inspired by Unreal Engine 6<br>
       💡 <b>UE3 Ray Marched</b> — Unreal Engine 6 inspired light, shadows &amp; reflections, offline only<br>
       💡 <b>UE3 Ray Tracing</b> — the same with real ray tracing, offline only &amp; extremely demanding<br>
+      🔼 <b>Upscaling</b> — more FPS for both, like DLSS and FSR, on every graphics card<br>
       🔬 <b>Invite by Epic ID</b> · <b>Auto GG</b> · <b>Hide Demo Smoke &amp; BOOM! Text</b>
     </td>
   </tr>

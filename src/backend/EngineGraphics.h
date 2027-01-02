@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cctype>
+#include <cmath>
 
 #include <nlohmann/json.hpp>
 
@@ -92,6 +93,37 @@ inline EngineSwitch SwitchEngine(const fs::path& game, const fs::path& file, boo
     store.unfinished = false;
     SaveEngines(file, store);
     return known ? EngineSwitch::Switched : EngineSwitch::Kept;
+}
+
+// Upscaling needs the game to draw a smaller picture, but only for that start of the game.
+// The player's own render scale waits in a note until the game is closed again.
+constexpr size_t kRenderScale = 9;
+inline void RestoreScale(const fs::path& game, const fs::path& note) {
+    std::error_code ec;
+    if (!fs::exists(note, ec)) return;
+    nlohmann::json data = nlohmann::json::parse(std::ifstream(note), nullptr, false);
+    const auto text = [&](const char* name) { return data.is_object() && data.contains(name) && data[name].is_string() ? data[name].get<std::string>() : std::string{}; };
+    const double before = std::atof(text("before").c_str()), used = std::atof(text("used").c_str());
+    if (before >= 10.0 && before <= 200.0 && fs::exists(game, ec)) {
+        Config config; config.Load(game);
+        // A scale the player picked in the game meanwhile stays.
+        if (std::abs(std::atof(config.current[kRenderScale].c_str()) - used) < 0.01) {
+            Values values{}; values[kRenderScale] = std::to_string(before);
+            config.Select(values); config.Save(false, false);
+        }
+    }
+    fs::remove(note, ec);
+}
+inline void LowerScale(const fs::path& game, const fs::path& note, int percent) {
+    RestoreScale(game, note);
+    Config config; config.Load(game);
+    fs::create_directories(note.parent_path());
+    std::ofstream out(note, std::ios::trunc);
+    Values values{}; values[kRenderScale] = std::to_string(static_cast<double>(percent));
+    out << nlohmann::json{{"before", config.current[kRenderScale]}, {"used", values[kRenderScale]}}.dump();
+    out.close();
+    if (!out) throw std::runtime_error("The render scale could not be saved, so it was left unchanged.");
+    config.Select(values); config.Save(false, false);
 }
 
 }  // namespace rs::graphics

@@ -1,15 +1,17 @@
 // UE3 Ray Marched with ray tracing: real rays through the arena's shapes, for bounced light, shading and reflections.
 // The shapes come from the game's own draws (see raytrace.cpp). Rays also reach what the picture doesn't show.
 
-#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), DescriptorTable(SRV(t2, numDescriptors = 8), UAV(u2, numDescriptors = 3))," \
+#define Layout "CBV(b0), SRV(t0), SRV(t1), UAV(u0), UAV(u1), UAV(u5), DescriptorTable(SRV(t2, numDescriptors = 8), UAV(u2, numDescriptors = 3))," \
     "StaticSampler(s0, filter = FILTER_MIN_MAG_MIP_LINEAR, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)," \
     "StaticSampler(s1, filter = FILTER_MIN_MAG_MIP_POINT, addressU = TEXTURE_ADDRESS_CLAMP, addressV = TEXTURE_ADDRESS_CLAMP, addressW = TEXTURE_ADDRESS_CLAMP)"
 
 cbuffer Settings : register(b0) {
     uint2 Size; uint Frame; uint Reset;
     uint Rays; uint MirrorRays; uint Moving; uint CellCount;    // Moving: triangles before this one belong to things that move
-    uint From; uint To; uint Count; uint Unused;                // only for Store
+    uint From; uint To; uint Count; uint Every;                 // From, To and Count are only for Store
+    uint2 Full;                                                 // every second pixel of the picture is used when Every is 2
 };
+float2 Spot(uint2 id) { return (id * Every + 0.5) / Full; }
 struct Cell { uint key; uint rg; uint b; uint seen; };          // light remembered for a small piece of a surface
 
 RaytracingAccelerationStructure Scene : register(t0);
@@ -26,6 +28,7 @@ Texture2D<float3> OldColor : register(t8);                      // the last pict
 Texture2D<float4> Fresh : register(t9);                         // this picture's shapes, only for Store
 RWTexture2D<float4> LightOut : register(u2);
 RWTexture2D<float4> MirrorOut : register(u3);
+RWByteAddressBuffer Votes : register(u5);                       // for every shape: how often the picture showed it, and how often it wasn't there
 RWTexture2D<float4> Sky : register(u4);                         // the sky in every direction, as far as it was seen
 SamplerState Linear : register(s0);
 SamplerState Point : register(s1);
@@ -33,19 +36,20 @@ SamplerState Point : register(s1);
 static const float Far = 60000.0, SkyAt = 24000.0, Pi = 3.14159265;
 static const uint SkySize = 128;
 
-struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; };
+struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; float2 shift; float2 unused; };
 Camera GetCamera(uint at) {
     const float4 a = CameraRows[uint2(at, 0)], b = CameraRows[uint2(at + 1, 0)], c = CameraRows[uint2(at + 2, 0)], d = CameraRows[uint2(at + 3, 0)];
-    Camera o; o.right = a.xyz; o.tanX = a.w; o.up = b.xyz; o.tanY = b.w; o.forward = c.xyz; o.scale = c.w; o.position = d.xyz; o.offset = d.w;
+    const float4 e = CameraRows[uint2(at + 4, 0)];
+    Camera o; o.shift = e.xy; o.unused = 0; o.right = a.xyz; o.tanX = a.w; o.up = b.xyz; o.tanY = b.w; o.forward = c.xyz; o.scale = c.w; o.position = d.xyz; o.offset = d.w;
     return o;
 }
 float3 Place(Camera c, float2 uv, float z) {
-    const float2 n = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    const float2 n = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0) - c.shift;
     return z * (c.forward + c.right * (n.x * c.tanX) + c.up * (n.y * c.tanY));
 }
 float3 Project(Camera c, float3 p) {
     const float z = dot(c.forward, p), w = max(z, 0.01);
-    return float3(dot(c.right, p) / (w * c.tanX) * 0.5 + 0.5, 0.5 - dot(c.up, p) / (w * c.tanY) * 0.5, z);
+    return float3((dot(c.right, p) / (w * c.tanX) + c.shift.x) * 0.5 + 0.5, 0.5 - (dot(c.up, p) / (w * c.tanY) + c.shift.y) * 0.5, z);
 }
 float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
 
@@ -119,12 +123,16 @@ float3 SkyLight(float3 dir) {
 // ---------------------------------------------------------------- rays
 struct Hit { float t; bool sky; uint triangle_; float3 normal; };
 
+// Shapes are sorted into groups, see RayTracer::Judge. Leaves and fences are partly holes: every second ray ignores them.
+static const uint Solid = 1, Thin = 2, Everything = 0xff;
+// Like the game, rays see walls only from the front.
+#define Flags (RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_CULL_BACK_FACING_TRIANGLES)
+
 Hit Shoot(float3 from, float3 dir, float least, float most, inout Dice dice, bool needNormal) {
     RayDesc ray; ray.Origin = from; ray.Direction = dir; ray.TMin = least; ray.TMax = most;
-    RayQuery<RAY_FLAG_NONE> q;
-    q.TraceRayInline(Scene, RAY_FLAG_NONE, 0xff, ray);
-    while (q.Proceed())                                          // leaves and fences are partly holes: every second ray gets through
-        if (q.CandidateType() == CANDIDATE_NON_OPAQUE_TRIANGLE && Roll(dice) < 0.5) q.CommitNonOpaqueTriangleHit();
+    RayQuery<Flags> q;
+    q.TraceRayInline(Scene, RAY_FLAG_NONE, Roll(dice) < 0.5 ? Solid : Solid | Thin, ray);
+    q.Proceed();
     Hit h; h.t = most; h.sky = true; h.triangle_ = 0; h.normal = -dir;
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return h;
     h.t = q.CommittedRayT(); h.sky = false; h.triangle_ = q.CommittedInstanceID() + q.CommittedPrimitiveIndex();
@@ -151,6 +159,33 @@ float3 LightFrom(Camera c, float3 world, float3 n, inout Dice dice) {
     if (Recall(world + shake * CellSize(0), n, 0, got)) return got;
     if (Recall(world + shake * CellSize(1), n, 1, got)) return got;
     return Mean[1].rgb;
+}
+
+// ---------------------------------------------------------------- are the shapes really there?
+// Looks from the camera at a few places in the picture. A shape in front of what the picture shows can't be real: it is left over
+// from the last arena, or the game never showed it. The answers are counted for every shape.
+[RootSignature(Layout)]
+[numthreads(8, 8, 1)]
+void Look(uint2 id : SV_DispatchThreadID) {
+    Dice dice = Shake(id, Frame + 31337);
+    const uint block = Size.y > 1000 ? 8 : 4;
+    const uint2 p = min(id * block + uint2(Roll(dice) * block, Roll(dice) * block), Size - 1);
+    const Camera c = GetCamera(0);
+    const float z = Z[p];
+    const float3 here = Place(c, Spot(p), z), look = normalize(here);
+    const float seen = z < Far ? length(here) : Far;
+    RayDesc ray; ray.Origin = c.position; ray.Direction = look; ray.TMin = 1.0; ray.TMax = min(seen * 1.02 + 6.0, Far * 0.9);
+    for (uint i = 0; i < 6; ++i) {
+        RayQuery<Flags> q;
+        q.TraceRayInline(Scene, RAY_FLAG_NONE, Everything, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return;
+        const uint shape = q.CommittedInstanceContributionToHitGroupIndex();
+        const bool real = q.CommittedRayT() > seen * 0.97 - 6.0;
+        Votes.InterlockedAdd(shape * 8 + (real ? 0 : 4), 1);
+        if (real) return;
+        ray.TMin = q.CommittedRayT() * 1.0005 + 0.5;
+    }
 }
 
 // ---------------------------------------------------------------- keep what was seen
@@ -188,9 +223,9 @@ void Memorize(uint2 id : SV_DispatchThreadID) {
     if (Reset) return;
     Dice dice = Shake(id, Frame);
     const uint2 p = min(id * 3 + uint2(Roll(dice) * 3.0, Roll(dice) * 3.0), Size - 1);
-    const Camera c = GetCamera(4);
+    const Camera c = GetCamera(5);
     const float z = OldZ[p];
-    const float3 got = OldColor[p], there = Place(c, (p + 0.5) / Size, z);
+    const float3 got = OldColor[p], there = Place(c, Spot(p), z);
     if (z >= SkyAt) {
         const uint2 at = min(uint2(Fold(normalize(there)) * SkySize), SkySize - 1);
         const float4 was = Sky[at];
@@ -209,7 +244,7 @@ void Bounce(uint2 id : SV_DispatchThreadID) {
     const Camera c = GetCamera(0);
     const float z = Z[id];
     if (z >= SkyAt) { LightOut[id] = float4(0, 0, 0, 1); return; }
-    const float3 n = N[id].xyz, here = Place(c, (id + 0.5) / Size, z);
+    const float3 n = N[id].xyz, here = Place(c, Spot(id), z);
     const float3 from = here + c.position + n * (0.0015 * z + 0.4) - normalize(here) * (0.0005 * z);
     const float3 side = normalize(abs(n.z) < 0.9 ? cross(n, float3(0, 0, 1)) : cross(n, float3(1, 0, 0))), front = cross(n, side);
     Dice dice = Shake(id, Frame);
@@ -238,7 +273,7 @@ void Mirror(uint2 id : SV_DispatchThreadID) {
     float4 n = N[id];
     MirrorOut[id] = 0;
     if (z >= SkyAt) return;
-    const float3 here = Place(c, (id + 0.5) / Size, z), look = normalize(here);
+    const float3 here = Place(c, Spot(id), z), look = normalize(here);
     Dice dice = Shake(id, Frame + 7919);
     // What is this? Cars and the ball are polished, the arena only a little.
     const float far = length(here);

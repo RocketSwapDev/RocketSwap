@@ -1,5 +1,5 @@
 // Turns the corners the game's own shaders put on the screen back into places in the arena, for ray tracing.
-struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; };
+struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; float2 shift; float2 unused; };
 StructuredBuffer<Camera> Cam : register(t0);
 Buffer<float4> OnScreen : register(t1);
 RWTexture2D<float4> Corners : register(u0);
@@ -24,7 +24,19 @@ void PlaceChecks(uint id : SV_DispatchThreadID) { if (id < Count) Checks[id] = f
 void ShareCamera() {
     for (uint i = 0; i < 2; ++i) {
         const Camera c = Cam[i];
-        Corners[uint2(i * 4, 0)] = float4(c.right, c.tanX); Corners[uint2(i * 4 + 1, 0)] = float4(c.up, c.tanY);
-        Corners[uint2(i * 4 + 2, 0)] = float4(c.forward, c.scale); Corners[uint2(i * 4 + 3, 0)] = float4(c.position, c.offset);
+        Corners[uint2(i * 5, 0)] = float4(c.right, c.tanX); Corners[uint2(i * 5 + 1, 0)] = float4(c.up, c.tanY);
+        Corners[uint2(i * 5 + 2, 0)] = float4(c.forward, c.scale); Corners[uint2(i * 5 + 3, 0)] = float4(c.position, c.offset);
+        Corners[uint2(i * 5 + 4, 0)] = float4(c.shift, 0, 0);
     }
+}
+
+// Draws everything that moves once more and notes where it was in the last picture.
+Buffer<float4> Before : register(t2);
+Texture2D<float> Distance : register(t3);
+struct Move { float4 at : SV_Position; float4 now : NOW; float4 was : WAS; };
+Move MoveVs(uint id : SV_VertexID) { Move o; o.at = o.now = OnScreen[First + id]; o.was = Before[Unused.x + id]; return o; }
+float4 MovePs(Move m) : SV_Target {
+    const float z = Distance[uint2(m.at.xy)];
+    if (abs(m.now.w - z) > 0.01 * z + 2.0 || m.was.w < 1.0) discard;          // something else is in front of it
+    return float4(m.was.xy / m.was.w * float2(0.5, -0.5) + 0.5, m.was.w, 1);
 }

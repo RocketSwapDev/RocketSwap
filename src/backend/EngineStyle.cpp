@@ -65,6 +65,7 @@ EngineStyleSettings LoadEngineStyle() {
         settings.offlineQuality = std::clamp(value.value("offlineQuality", 1), 0, 2);
         settings.rays = value.value("rayTracing", false);
         settings.rayQuality = std::clamp(value.value("rayTracingQuality", 0), 0, 1);
+        settings.upscale = std::clamp(value.value("upscaling", 0), 0, 3);
         settings.epicAuto = value.value("epicAuto", true);
     } catch (...) {}
     return settings;
@@ -76,7 +77,7 @@ bool SaveEngineStyle(const EngineStyleSettings& settings, std::string& error) tr
     out << Json{{"version", 1}, {"enabled", settings.enabled}, {"grass", settings.grass}, {"colors", settings.colors},
                 {"grassHeight", settings.height}, {"askGraphics", settings.askGraphics},
                 {"offline", settings.offline}, {"offlineQuality", settings.offlineQuality},
-                {"rayTracing", settings.rays}, {"rayTracingQuality", settings.rayQuality}, {"epicAuto", settings.epicAuto}}.dump(2);
+                {"rayTracing", settings.rays}, {"rayTracingQuality", settings.rayQuality}, {"upscaling", settings.upscale}, {"epicAuto", settings.epicAuto}}.dump(2);
     out.close();
     if (!out || !MoveFileExW(temp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
         error = "UE3 Style settings could not be saved."; return false;
@@ -98,9 +99,19 @@ std::filesystem::path GraphicsSettingsFile() {
     CoTaskMemFree(docs);
     return path / L"My Games/Rocket League/TAGame/Config/TASystemSettings.ini";
 }
+static std::mutex graphicsMutex;  // the page, the launch and the clean-up after a game can all ask
+bool LowerRenderScale(int upscale, std::string& error) try {
+    std::lock_guard lock(graphicsMutex);
+    graphics::LowerScale(GraphicsSettingsFile(), Folder() / L"render-scale.json", kUpscalePercent[std::clamp(upscale, 0, 3)]);
+    return true;
+} catch (const std::exception& e) { error = e.what(); return false; }
+void RestoreRenderScale() {
+    std::lock_guard lock(graphicsMutex);
+    graphics::RestoreScale(GraphicsSettingsFile(), Folder() / L"render-scale.json");
+}
 graphics::EngineSwitch SyncEngineGraphics(bool gameRunning) {
-    static std::mutex mutex;  // the page, the launch and the clean-up after a game can all ask
-    std::lock_guard lock(mutex);
+    if (!gameRunning) RestoreRenderScale();
+    std::lock_guard lock(graphicsMutex);
     return graphics::SwitchEngine(GraphicsSettingsFile(), Folder() / L"graphics.json", LoadEngineStyle().enabled, gameRunning);
 }
 }

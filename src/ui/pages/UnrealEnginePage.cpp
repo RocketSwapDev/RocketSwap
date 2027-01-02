@@ -52,7 +52,8 @@ constexpr Engine kEngines[] = {
     {"UE3 Ray Marched", {kInspired, kOfflineOnly},
      "UE3 Style plus new lighting, worked out from the picture on your screen.",
      {"RocketSwap knows how far away everything in the picture is. From each spot it walks rays through the picture in small steps until they "
-      "bump into something. That tells it which light and color reach that spot. Ultra walks 8 light rays per spot, with 22 steps each.",
+      "bump into something. That tells it which light and color reach that spot. Ultra walks 8 light rays per spot, with 22 steps each. "
+      "Upscaling is optional.",
       "Nothing.",
       "Bounced light: green grass colors the bottom of a car. Contact shadows: soft shade under cars and in corners. "
       "Reflections: on cars, the ball, glass and walls. Light beams: dust under the lamps.",
@@ -62,15 +63,16 @@ constexpr Engine kEngines[] = {
       nullptr, "Medium. About 3 ms per frame at 1440p on a Radeon RX 9070 XT, so 240 FPS can drop to about 140.", kOfflinePlay}},
     {"UE3 Ray Tracing", {kInspired, kOfflineOnly, {"Extremely demanding", BadgeTone::Error}},
      "UE3 Ray Marched, but the light follows real rays through a 3D copy of the arena.",
-     {"RocketSwap rebuilds the arena, the cars and the ball as 3D shapes on your graphics card. Every pixel then shoots rays through them, and the "
-      "card's ray tracing hardware finds exactly what each ray hits. High shoots 4 light rays and 2 reflection rays per pixel, Max shoots 20 and 6.",
+     {"RocketSwap rebuilds the arena, the cars and the ball as 3D shapes on your graphics card. Then it shoots rays from the picture through them, and "
+      "the card's ray tracing hardware finds exactly what each ray hits. High shoots 2 light rays and 1 reflection ray for every 4 pixels, Max for "
+      "every single pixel. The last frames are mixed in, so the light comes out smooth. Upscaling is optional.",
       "Bounced light, contact shadows and reflections. They also see things outside the picture, like the wall behind you. "
       "Cars and the ball get cleaner, more polished reflections.",
       "Light beams under the lamps, and the fine shade between blades of grass.",
       "Everything in UE3 Style, plus lamp glow, haze, a deeper sky and sharper details.",
       "It's not full path tracing, and sun shadows stay the game's own. Things outside the picture use the colors they had when you last saw them.",
       "A graphics card with DirectX Raytracing 1.1, like GeForce RTX, Radeon RX 6000 or newer, or Intel Arc.",
-      "Extreme. It can cut your FPS in half or worse, most of all at 1440p and 4K.", kOfflinePlay}},
+      "Very high, and extreme on Max. It can cut your FPS in half or worse, most of all at 1440p and 4K. Turn on upscaling to win a lot of it back.", kOfflinePlay}},
 };
 constexpr const char* kNoRays = "DirectX Raytracing 1.1. Your graphics card or its driver doesn't have it. A driver update can help on newer cards.";
 
@@ -289,19 +291,22 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         if (settings_.Offline()) {
             const bool rays = settings_.rays;
             const char* heading = rays ? "UE3 Ray Tracing options" : "UE3 Ray Marched options";
-            const char* about = rays ? "Ray tracing is extremely demanding. Every pixel gets its own light rays, so your FPS drops a lot, most of all at 1440p and 4K. "
+            const char* about = rays ? "Ray tracing is extremely demanding, so your FPS drops a lot, most of all at 1440p and 4K. Start with High and upscaling on Quality. "
                                        "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
                                        "To play online, pick another engine here first."
                                      : "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
                                        "To play online, pick another engine here first.";
             SectionHeading(TakeTop(area, SectionHeadingHeight(heading, about, width) + m.md), heading, about);
             const Row offlineRows[] = {
-                rays ? Row{"Ray tracing quality", "High shoots 6 rays per pixel, Max shoots 26. Max looks the cleanest and is the slowest."}
+                rays ? Row{"Ray tracing quality", "High shoots 3 rays for every 4 pixels, Max shoots 3 for every pixel. Max looks the cleanest and is the slowest."}
                      : Row{"Lighting quality", "How many rays every spot gets: 2, 4 or 8. More look smoother and cost more FPS."},
+                {"Upscaling", "More FPS, like DLSS and FSR, and it works on every graphics card. The game draws a smaller picture, and RocketSwap rebuilds the full size from "
+                              "the last few frames. Quality draws 67% of the width and height, Balanced 58% and Performance 50%."},
                 {"Switch the anti-cheat in Epic for me", "RocketSwap closes and reopens Epic before you play, and again after the game so online play works. "
                                                          "If this is off, you pick \"Launch without Anti-Cheat\" in Epic yourself."},
             };
-            static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"}, rayQualities{"High", "Max"};
+            static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"}, rayQualities{"High", "Max"},
+                                                  upscaling{"Off", "Quality", "Balanced", "Performance"};
             float height = 0.0f;
             for (const auto& row : offlineRows) height += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
             ImRect box = TakeTop(area, height + m.md * 2.0f);
@@ -313,7 +318,11 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
             bool offlineChanged = Dropdown("##offlineQuality", ListRow(first, offlineRows[0].title, offlineRows[0].detail, dropdownWidth, false, DropdownHeight()),
                                            rays ? rayQualities : qualities, rays ? settings_.rayQuality : settings_.offlineQuality);
             const ImRect second = TakeTop(box, ListRowHeight(offlineRows[1].detail, width - dropdownWidth - m.xl * 3.0f));
-            offlineChanged |= Toggle(offlineRows[1].title, ListRow(second, offlineRows[1].title, offlineRows[1].detail, ToggleSize().x, false, ToggleSize().y),
+            RowDivider(ImRect(second.Min.x, second.Max.y, second.Max.x, second.Max.y + 1.0f), m.xl);
+            offlineChanged |= Dropdown("##offlineUpscaling", ListRow(second, offlineRows[1].title, offlineRows[1].detail, dropdownWidth, false, DropdownHeight()),
+                                       upscaling, settings_.upscale);
+            const ImRect third = TakeTop(box, ListRowHeight(offlineRows[2].detail, width - dropdownWidth - m.xl * 3.0f));
+            offlineChanged |= Toggle(offlineRows[2].title, ListRow(third, offlineRows[2].title, offlineRows[2].detail, ToggleSize().x, false, ToggleSize().y),
                                      settings_.epicAuto);
             if (offlineChanged) save(old);
             SkipTop(area, m.x3l);

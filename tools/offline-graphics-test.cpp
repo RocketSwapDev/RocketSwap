@@ -6,7 +6,6 @@
 
 #include "backend/OfflineSession.h"
 #include "effects.h"
-#include "raytrace.h"
 
 namespace fs = std::filesystem;
 using rs::offline::Session; using rs::offline::State; using rs::offline::kLive; using rs::offline::kParked;
@@ -94,31 +93,8 @@ static void Sessions() {
     fs::remove_all(folder);
 }
 
-// Rays pass through leaves and nets: their pixel shaders throw pixels away.
-static void Holes() {
-    const auto made = [](bool discards, uint32_t model) {
-        std::vector<uint32_t> ops{(3u << 24) | 54, 0, 0};                  // a mov
-        if (discards) ops.insert(ops.end(), {(3u << 24) | 13, 0, 0});       // discard
-        ops.push_back((1u << 24) | 62);                                     // ret
-        std::vector<uint32_t> code{0x43425844, 0, 0, 0, 0, 1, 0, 1, 36, model, static_cast<uint32_t>((ops.size() + 2) * 4), 0x50, static_cast<uint32_t>(ops.size() + 2)};
-        code.insert(code.end(), ops.begin(), ops.end());
-        code[6] = static_cast<uint32_t>(code.size() * 4);
-        return code;
-    };
-    constexpr uint32_t shex = 0x58454853, shdr = 0x52444853;
-    for (const uint32_t model : {shex, shdr}) {
-        auto with = made(true, model), without = made(false, model);
-        Check(offline::RayTracer::SeeThrough(with.data(), with.size() * 4), "a shader with holes is recognised");
-        Check(!offline::RayTracer::SeeThrough(without.data(), without.size() * 4), "a solid one is solid");
-        for (size_t size = 0; size < with.size() * 4; ++size) offline::RayTracer::SeeThrough(with.data(), size);
-        for (size_t i = 0; i < with.size(); ++i) { auto odd = with; odd[i] = 0xffffffff; offline::RayTracer::SeeThrough(odd.data(), odd.size() * 4); odd[i] = 0; offline::RayTracer::SeeThrough(odd.data(), odd.size() * 4); }
-    }
-    Check(!offline::RayTracer::SeeThrough("not a shader at all, just text", 30), "other data is no shader");
-}
-
 int main() {
     Camera();
-    Holes();
     Sessions();
     std::puts("UE3 Ray Marched contracts passed");
     return 0;

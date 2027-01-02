@@ -111,6 +111,14 @@ void Starting(bool now) {
 }
 
 struct DepthUse { ID3D11Resource* resource; D3D11_TEXTURE2D_DESC desc; UINT draws; UINT most; ID3D11Resource* light; };
+// Upscaling: the game draws smaller, its last step is drawn once more in that size, and the effects turn it into the whole picture.
+struct Reduced {
+    bool on = false, picture = false;                       // on: this picture is drawn that way. picture: the small one is ready
+    UINT width = 0, height = 0, misses = 0, step = 0;       // what the game used for its scene in the last picture
+    float moveX = 0, moveY = 0;
+    D3D11_VIEWPORT view{}; bool known = false, moved = false;   // the game's own, and whether ours is set instead
+    ComPtr<ID3D11Texture2D> image; ComPtr<ID3D11RenderTargetView> target; DXGI_FORMAT format{};
+};
 struct Probe { ComPtr<ID3D11Buffer> staging; UINT slot = 0, size = 0, draw = 0; bool waiting = false; };
 
 // Stays until the very end of the game: when Windows closes it, the graphics files can be gone before this one.
@@ -126,8 +134,8 @@ struct State {
     UINT screenDraws = 0, sceneDraws = 0, lastPicture = 0, pictureAt = 1;
     UINT64 frame = 0, drawn = 0;
     Effects effects;
-    RayTracer tracer; bool rays = false, rayTried = false, inLight = false; UINT quiet = 0;   // rays: picked when the game started
-    Options options;
+    RayTracer tracer; bool rays = false, rayTried = false, tracerBroken = false, inLight = false; ULONGLONG lastScene = 0;   // rays: picked when the game started
+    Options options; Reduced reduced;
     fs::file_time_type optionsTime{};
     ComPtr<ID3D11Texture2D> saved; UINT savedDraws = 0;     // depth from before the game cleared it
     CameraSource camera; UINT cameraSlot = 0, cameraDraw = 0, cameraMisses = 0;
@@ -146,6 +154,7 @@ using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
 using DrawIndexedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT);
 using DrawInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
 using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
+using SetViewsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, const D3D11_VIEWPORT*);
 using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
 using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
 using MakeShaderFn = HRESULT(STDMETHODCALLTYPE*)(ID3D11Device*, const void*, SIZE_T, ID3D11ClassLinkage*, ID3D11DeviceChild**);
@@ -177,6 +186,7 @@ void ReadOptions() {
         const std::string name = line.substr(0, cut); const float value = strtof(line.c_str() + cut + 1, nullptr);
         if (!(value >= 0.0f && value <= 4.0f)) continue;
         if (name == "enabled") read.enabled = value != 0.0f; else if (name == "quality") read.quality = static_cast<int>(value);
+        else if (name == "upscale") read.upscale = static_cast<int>(value);
         else if (name == "light") read.light = value; else if (name == "shade") read.shade = value;
         else if (name == "reflections") read.reflections = value; else if (name == "haze") read.haze = value;
         else if (name == "beams") read.beams = value; else if (name == "glow") read.glow = value;
@@ -281,6 +291,84 @@ void ReadProbes() {
     }
 }
 
+// ---------------------------------------------------------------- upscaling
+// Every picture is moved by another part of a pixel, so together they know more than one of them.
+float Halton(UINT index, UINT base) {
+    float part = 1.0f, sum = 0.0f;
+    for (; index; index /= base) { part /= static_cast<float>(base); sum += part * static_cast<float>(index % base); }
+    return sum;
+}
+
+// A step that covers the whole scene and reads an image of it, like fog. It isn't a thing in the arena, so it stays where it is.
+bool CoversAll(UINT count) {
+    if (count > 6) return false;
+    ComPtr<ID3D11DepthStencilState> depth; UINT reference = 0; g.context->OMGetDepthStencilState(&depth, &reference);
+    if (!depth) return false;
+    D3D11_DEPTH_STENCIL_DESC desc{}; depth->GetDesc(&desc);
+    return !desc.DepthEnable || (desc.DepthFunc == D3D11_COMPARISON_ALWAYS && desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ZERO);
+}
+
+void Shift(bool move) {
+    auto& s = g.reduced;
+    if (!s.known || move == s.moved) return;
+    D3D11_VIEWPORT view = s.view;
+    if (move) { view.TopLeftX += s.moveX; view.TopLeftY += s.moveY; }
+    Real<SetViewsFn>(g.context, 44)(g.context, 1, &view); s.moved = move;
+}
+
+// The size the game draws its scene in, when it is smaller than the window.
+void Measure() {
+    auto& s = g.reduced;
+    const bool smaller = s.known && s.view.TopLeftX == 0 && s.view.TopLeftY == 0 && s.view.Width < g.width * 0.985f && s.view.Width >= g.width * 0.3f &&
+                         std::abs(s.view.Width / s.view.Height - static_cast<float>(g.width) / g.height) < 0.03f;
+    const UINT width = smaller ? static_cast<UINT>(s.view.Width + 0.5f) : 0, height = smaller ? static_cast<UINT>(s.view.Height + 0.5f) : 0;
+    if (width == s.width && height == s.height) return;
+    s.width = width; s.height = height; s.on = s.picture = false; s.misses = 0; Shift(false);
+    if (width) Log("the scene is drawn in %ux%u%s", width, height, g.options.upscale ? "" : ", without upscaling");
+}
+
+// Draws the game's last step once more, in the size of the scene. The game's own one still follows, in case something goes wrong.
+void DrawSmall(const RayTracer::Call& call) {
+    auto& s = g.reduced; auto* c = g.context;
+    ID3D11RenderTargetView* before[8]{}; ComPtr<ID3D11DepthStencilView> depth; c->OMGetRenderTargets(8, before, &depth);
+    D3D11_RENDER_TARGET_VIEW_DESC view{}; if (before[0]) before[0]->GetDesc(&view);
+    D3D11_TEXTURE2D_DESC have{}; if (s.image) s.image->GetDesc(&have);
+    if (before[0] && (have.Width != s.width || have.Height != s.height || s.format != view.Format)) {
+        DXGI_FORMAT family = view.Format;
+        if (family == DXGI_FORMAT_R8G8B8A8_UNORM || family == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB) family = DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        else if (family == DXGI_FORMAT_B8G8R8A8_UNORM || family == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) family = DXGI_FORMAT_B8G8R8A8_TYPELESS;
+        else if (family == DXGI_FORMAT_R10G10B10A2_UNORM) family = DXGI_FORMAT_R10G10B10A2_TYPELESS;
+        ComPtr<ID3D11Device> device; c->GetDevice(&device); s.image.Reset(); s.target.Reset(); s.format = view.Format;
+        const CD3D11_TEXTURE2D_DESC desc(family, s.width, s.height, 1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        const CD3D11_RENDER_TARGET_VIEW_DESC write(D3D11_RTV_DIMENSION_TEXTURE2D, view.Format);
+        if (FAILED(device->CreateTexture2D(&desc, nullptr, &s.image)) || FAILED(device->CreateRenderTargetView(s.image.Get(), &write, &s.target))) s.target.Reset();
+    }
+    if (s.target) {
+        const D3D11_VIEWPORT part{0, 0, static_cast<float>(s.width), static_cast<float>(s.height), 0, 1};
+        D3D11_VIEWPORT views[16]{}; UINT count = 16; c->RSGetViewports(&count, views);
+        c->OMSetRenderTargets(1, s.target.GetAddressOf(), nullptr); c->RSSetViewports(1, &part);
+        if (call.indexed) { if (call.instances) c->DrawIndexedInstanced(call.count, call.instances, call.start, call.base, call.firstInstance); else c->DrawIndexed(call.count, call.start, call.base); }
+        else if (call.instances) c->DrawInstanced(call.count, call.instances, call.start, call.firstInstance); else c->Draw(call.count, call.start);
+        c->OMSetRenderTargets(8, before, depth.Get()); c->RSSetViewports(count, views);
+        s.picture = true;
+    }
+    for (auto* target : before) if (target) target->Release();
+}
+
+// After every picture: whether the next one is drawn for upscaling, and where its pixels are.
+void NextSmall() {
+    auto& s = g.reduced; Shift(false);
+    if (s.on && !s.picture && g.sceneDraws >= 40 && ++s.misses == 60) Log("no upscaling: the game's last step wasn't found");
+    if (s.picture) s.misses = 0;
+    s.on = g.options.upscale && g.options.enabled && !g.broken && !g.compare && s.width && s.misses < 60 && g.camera.known && g.cameraFresh;
+    if (g.options.upscale && !s.width && g.drawn == 200) Log("no upscaling: the game draws its scene in full size");
+    s.picture = false; s.moveX = s.moveY = 0;
+    if (!s.on) return;
+    const float ratio = static_cast<float>(g.width) / static_cast<float>(s.width);
+    s.step = s.step % std::clamp(static_cast<UINT>(8.0f * ratio * ratio + 0.5f), 8u, 72u) + 1;
+    s.moveX = Halton(s.step, 2) - 0.5f; s.moveY = Halton(s.step, 3) - 0.5f;
+}
+
 // ---------------------------------------------------------------- drawing the effects
 bool Ready() {
     return g.chain && !g.broken && g.options.enabled && !g.compare && !g.finished && g.sceneDraws >= 40;
@@ -296,14 +384,19 @@ void DrawEffectsInner(bool beforeHud) {
     if (FAILED(g.chain->GetBuffer(0, IID_PPV_ARGS(&screen)))) return;
     if (g.depths[best].light) g.depths[best].light->QueryInterface(IID_PPV_ARGS(&light));
     if (!g.cameraFresh && g.camera.known) g.effects.Forget();
-    if (!g.effects.Render(g.context, screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, g.rays ? &g.tracer : nullptr)) {
+    Drawing drawing{g.reduced.width, g.reduced.height, g.reduced.moveX, g.reduced.moveY, nullptr};
+    if (g.reduced.on) {
+        if (!g.reduced.picture) return;             // one picture without effects, the next one knows better
+        drawing.window = screen.Get();
+    }
+    if (!g.effects.Render(g.context, g.reduced.on ? g.reduced.image.Get() : screen.Get(), depth.Get(), light.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options, &g.tracer, drawing)) {
         g.broken = true; Log("effects stopped: %s", g.effects.Error().c_str());
         return;
     }
     if (++g.drawn == 1) Log("effects run: %ux%u, picture format %d, depth %ux%u format %d, %u draws, light values: %s, before the HUD: %s", g.width, g.height, g.format,
                             g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, g.effects.LightImage() ? "yes" : "no", beforeHud ? "yes" : "no");
     if (g.rays && g.rayTried && !g.tracer.Ready()) { g.rays = false; Log("ray tracing stopped: %s", g.tracer.Error().c_str()); }
-    if (g.drawn == 100 || g.drawn % 1800 == 0) Log("effects take %.2f ms%s%s", g.effects.Milliseconds(), g.rays ? ", rays: " : "", g.rays ? g.tracer.Report().c_str() : "");
+    if (g.drawn == 100 || g.drawn == 300 || g.drawn == 600 || g.drawn % 1800 == 0) Log("effects take %.2f ms%s%s", g.effects.Milliseconds(), g.rays ? ", rays: " : "", g.rays ? g.tracer.Report().c_str() : "");
     if (g.capture && g.tracing) { Capture(screen.Get()); g.captured = true; }
 }
 
@@ -325,7 +418,7 @@ void Targets(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStenci
             ComPtr<ID3D11Texture2D> texture; D3D11_TEXTURE2D_DESC desc{};
             if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
             // The scene can be drawn smaller than the window, with the same shape.
-            const bool shape = desc.Height && g.height && desc.ArraySize == 1 && desc.Width * 2 >= g.width &&
+            const bool shape = desc.Height && g.height && desc.ArraySize == 1 && desc.Width * 2.1f >= g.width &&
                                std::abs(static_cast<float>(desc.Width) / desc.Height - static_cast<float>(g.width) / g.height) < 0.02f;
             if (shape) { g.depths.push_back({resource.Get(), desc, 0, 0, nullptr}); g.depth = g.depths.size() - 1; }
         }
@@ -362,15 +455,15 @@ bool IsPicture(UINT count) {
         ComPtr<ID3D11Resource> resource; image->GetResource(&resource);
         ComPtr<ID3D11Texture2D> texture; if (FAILED(resource.As(&texture))) continue;
         D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
-        if ((desc.BindFlags & D3D11_BIND_RENDER_TARGET) && desc.Width * 2 >= g.width && desc.Height * 2 >= g.height) return true;
+        if ((desc.BindFlags & D3D11_BIND_RENDER_TARGET) && desc.Width * 2.1f >= g.width && desc.Height * 2.1f >= g.height) return true;
     }
     return false;
 }
 
 // Hands a draw of the scene to ray tracing. A mistake in there only ends the ray tracing.
 void Collect(const RayTracer::Call& call) {
-    g.inside = true;
-    __try { g.tracer.Draw(call); } __except (EXCEPTION_EXECUTE_HANDLER) { g.rays = false; Log("ray tracing stopped after error 0x%08lx", GetExceptionCode()); }
+    g.inside = true; Shift(false);
+    __try { g.tracer.Draw(call); } __except (EXCEPTION_EXECUTE_HANDLER) { g.rays = false; g.tracerBroken = true; Log("ray tracing stopped after error 0x%08lx", GetExceptionCode()); }
     g.inside = false;
 }
 
@@ -380,13 +473,21 @@ void BeforeDraw(const RayTracer::Call& call) {
     if (g.onScreen) {
         // The HUD starts right after the last picture. Where that was is known from the frame before.
         if (g.sceneDraws < 40) return;
+        Shift(false);
         if (++g.screenDraws == g.pictureAt + 1 && Ready()) DrawEffects(true);
-        if (g.screenDraws <= 24 && IsPicture(count)) g.lastPicture = g.screenDraws;
+        if (g.screenDraws <= 24 && IsPicture(count)) {
+            g.lastPicture = g.screenDraws;
+            if (g.reduced.on && !g.compare && g.screenDraws == g.pictureAt) { g.inside = true; DrawSmall(call); g.inside = false; }
+        }
     } else if (g.depth != SIZE_MAX) {
         auto& use = g.depths[g.depth];
         use.most = std::max(use.most, ++use.draws);
         CopyCamera(++g.sceneDraws);
-        if (g.rays && g.inLight && g.camera.known && !g.finished && !g.compare && g.options.enabled) Collect(call);
+        if (g.sceneDraws == g.cameraDraw) Measure();
+        if (g.tracer.Ready() && g.inLight && g.camera.known && !g.finished && !g.compare && !g.tracerBroken && g.options.enabled) Collect(call);
+        if (g.reduced.on) Shift(!CoversAll(count) && g.reduced.view.Width == static_cast<float>(g.reduced.width));
+    } else if (g.reduced.moved) {
+        Shift(false);
     }
 }
 
@@ -410,7 +511,7 @@ void FindWindowOf(ID3D11DeviceContext* context, UINT count, ID3D11RenderTargetVi
     if (g.context) Log("the game draws with another device now");
     g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0; g.depths.clear();
     g.saved.Reset(); g.cameraNow.Reset(); g.cameraFresh = false; for (auto& probe : g.probes) probe = {};   // they belong to the other device
-    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false;
+    g.effects.Forget(); g.tracer.Stop(); g.rayTried = false; g.reduced = {};
 }
 
 void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
@@ -418,6 +519,16 @@ void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTa
 }
 void STDMETHODCALLTYPE SetTargetsWrites(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d, UINT s, UINT k, ID3D11UnorderedAccessView* const* w, const UINT* i) {
     Real<SetTargetsWritesFn>(c, 34)(c, n, v, d, s, k, w, i); if (n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) FindWindowOf(c, n, v); if (Mine(c) && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) Targets(n, v, d);
+}
+void STDMETHODCALLTYPE SetViews(ID3D11DeviceContext* c, UINT n, const D3D11_VIEWPORT* v) {
+    if (Mine(c)) {
+        auto& s = g.reduced; s.moved = false; s.known = n == 1 && v;
+        // Something that saved ours and puts it back means the game's.
+        if (s.known) { s.view = *v; s.view.TopLeftX = std::round(s.view.TopLeftX); s.view.TopLeftY = std::round(s.view.TopLeftY); }
+        if (s.known && g.reduced.on && (s.view.TopLeftX != v->TopLeftX || s.view.TopLeftY != v->TopLeftY)) { Real<SetViewsFn>(c, 44)(c, 1, &s.view); return; }
+        s.view = s.known ? *v : D3D11_VIEWPORT{};
+    }
+    Real<SetViewsFn>(c, 44)(c, n, v);
 }
 void STDMETHODCALLTYPE ClearDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView* d, UINT flags, FLOAT depth, UINT8 stencil) {
     if (Mine(c) && d && (flags & D3D11_CLEAR_DEPTH)) {
@@ -474,15 +585,10 @@ void** OwnTable(void* object) {
     return table;
 }
 
-// Ray tracing needs to know the game's shaders from the start.
+// Ray tracing needs to know the game's vertex shaders from the start.
 HRESULT STDMETHODCALLTYPE MakeVertexShader(ID3D11Device* d, const void* code, SIZE_T size, ID3D11ClassLinkage* l, ID3D11DeviceChild** out) {
     const HRESULT hr = Real<MakeShaderFn>(d, 12)(d, code, size, l, out);
-    if (SUCCEEDED(hr) && out) RayTracer::Remember(*out, code, size, true);
-    return hr;
-}
-HRESULT STDMETHODCALLTYPE MakePixelShader(ID3D11Device* d, const void* code, SIZE_T size, ID3D11ClassLinkage* l, ID3D11DeviceChild** out) {
-    const HRESULT hr = Real<MakeShaderFn>(d, 15)(d, code, size, l, out);
-    if (SUCCEEDED(hr) && out) RayTracer::Remember(*out, code, size, false);
+    if (SUCCEEDED(hr) && out) RayTracer::Remember(*out, code, size);
     return hr;
 }
 void HookDevice(ID3D11Device* device) {
@@ -490,7 +596,7 @@ void HookDevice(ID3D11Device* device) {
     if ((*object)[12] == reinterpret_cast<void*>(&MakeVertexShader)) return;
     auto** table = OwnTable(object);
     if (!table) { g.rays = false; return; }
-    table[12] = reinterpret_cast<void*>(&MakeVertexShader); table[15] = reinterpret_cast<void*>(&MakePixelShader);
+    table[12] = reinterpret_cast<void*>(&MakeVertexShader);
     InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
 }
 
@@ -502,7 +608,7 @@ bool HookContext(ID3D11DeviceContext* context) {
     table[12] = reinterpret_cast<void*>(&DrawIndexed); table[13] = reinterpret_cast<void*>(&Draw);
     table[20] = reinterpret_cast<void*>(&DrawIndexedInstanced); table[21] = reinterpret_cast<void*>(&DrawInstanced);
     table[33] = reinterpret_cast<void*>(&SetTargets); table[34] = reinterpret_cast<void*>(&SetTargetsWrites);
-    table[53] = reinterpret_cast<void*>(&ClearDepth);
+    table[44] = reinterpret_cast<void*>(&SetViews); table[53] = reinterpret_cast<void*>(&ClearDepth);
     InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
     return true;
 }
@@ -534,15 +640,19 @@ void BeforePresent(IDXGISwapChain* chain) {
     Trace("present"); 
     if (g.tracing && (!g.capture || g.captured)) { g.tracing = g.capture = g.captured = false; }
     else if (g.capture && !g.tracing) { g.tracing = true; g.trace.clear(); g.traceDraws = 0; }
-    if (g.rays) {
+    if (g.rays || (g.options.upscale && g.reduced.width) || g.tracer.Ready()) {
         if (!g.rayTried && g.camera.known) {
             g.rayTried = true; std::string why;
-            if (g.tracer.Start(g.context, why)) Log("ray tracing starts"); else { g.rays = false; Log("no ray tracing: %s (%s)", why.c_str(), g.tracer.Error().c_str()); }
+            if (g.tracer.Start(g.context, g.rays, why)) Log(g.rays ? "ray tracing starts" : "watching what moves");
+            else if (g.rays && g.options.upscale) { Log("no ray tracing: %s (%s)", why.c_str(), g.tracer.Error().c_str()); g.rays = g.rayTried = false; }    // try again, only for what moves
+            else { g.rays = false; Log("no ray tracing: %s (%s)", why.c_str(), g.tracer.Error().c_str()); }
         }
         g.tracer.Skip();                            // only when the effects didn't use them
-        g.quiet = g.sceneDraws < 40 ? g.quiet + 1 : 0;
-        if (g.quiet == 60) g.tracer.Forget();       // a loading screen: the next arena has other shapes
+        // a loading screen: the next arena has other shapes
+        const auto time = GetTickCount64();
+        if (g.sceneDraws >= 40) { if (g.lastScene && time - g.lastScene > 400) { g.tracer.Forget(); g.effects.Forget(); } g.lastScene = time; }
     }
+    NextSmall();
     g.chain = chain; g.screen = screen.Get(); g.width = size.Width; g.height = size.Height; g.format = size.Format;
     g.depths.clear(); g.depth = SIZE_MAX; g.onScreen = g.finished = g.cameraFresh = g.inLight = false;
     if (g.sceneDraws >= 40) {
@@ -570,7 +680,7 @@ HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* c, UINT sync, UINT flags, co
     return Real<Present1Fn>(c, 22)(c, sync, flags, p);
 }
 HRESULT STDMETHODCALLTYPE Resize(IDXGISwapChain* c, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
-    if (c == g.chain) { g.screen = nullptr; g.width = g.height = 0; g.onScreen = false; g.effects.Forget(); }
+    if (c == g.chain) { g.screen = nullptr; g.width = g.height = 0; g.onScreen = false; g.effects.Forget(); g.reduced.width = g.reduced.height = 0; g.reduced.on = false; }
     return Real<ResizeFn>(c, 13)(c, n, w, h, f, flags);
 }
 
@@ -591,7 +701,7 @@ void Attach(ID3D11Device* device) {
     __try {
         static bool hooked = false;
         if (!hooked) { hooked = true; Log("RocketSwap Offline Graphics, game started without anti-cheat"); Starting(true); ReadOptions(); g.rays = g.options.quality >= 3; }
-        if (g.rays) HookDevice(device);
+        if (g.rays || g.options.upscale) HookDevice(device);
         ID3D11DeviceContext* context = nullptr; device->GetImmediateContext(&context);
         // Overlays make devices too. Which one is the game's shows when it draws into a window.
         if (context) { if (!HookContext(context)) Log("the game's drawing could not be watched"); context->Release(); }
