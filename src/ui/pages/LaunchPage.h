@@ -21,6 +21,7 @@ private:
     // Detached so closing RocketSwap never waits for it.
     std::shared_ptr<std::atomic<int>> gameStartWatch_;
     std::string watchedLauncher_;
+    bool pickInEpic_ = false;  // UE6 Offline waits for the player's click in Epic
     bool launching_ = false;
     std::shared_ptr<std::atomic_bool> failureReported_;
     std::string diagnosticAttempt_;

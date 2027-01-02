@@ -113,7 +113,48 @@ file(GLOB_RECURSE ROCKETSWAP_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/*.h")
 
-add_executable(RocketSwap WIN32 ${ROCKETSWAP_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.rc")
+# UE6 Offline: the graphics layer Rocket League loads when it runs without its
+# anti-cheat. It travels inside RocketSwap.exe (see src/backend/OfflineGraphics.cpp).
+file(GLOB fxc_hints "C:/Program Files (x86)/Windows Kits/10/bin/10.*/x64")
+list(SORT fxc_hints COMPARE NATURAL ORDER DESCENDING)
+find_program(FXC fxc HINTS "$ENV{WindowsSdkVerBinPath}/x64" ${fxc_hints} REQUIRED)
+set(offline_dir "${CMAKE_CURRENT_SOURCE_DIR}/tools/offline-graphics")
+set(offline_gen "${CMAKE_CURRENT_BINARY_DIR}/offline-graphics")
+file(MAKE_DIRECTORY "${offline_gen}")
+set(offline_index "")
+set(offline_headers "")
+foreach(shader PrepareCamera Distance DistanceMsaa Shrink Normals Bounce Reflect Settle Blur GlowDown GlowUp Mood Beams Compose Remember)
+    set(entry ${shader})
+    set(define "")
+    if(shader STREQUAL "DistanceMsaa")
+        set(entry Distance)
+        set(define /D MSAA)
+    endif()
+    add_custom_command(OUTPUT "${offline_gen}/${shader}.h"
+        COMMAND "${FXC}" /nologo /T cs_5_0 /O3 /WX /E ${entry} ${define} /Vn g_${shader} /Fh "${offline_gen}/${shader}.h" "${offline_dir}/effects.hlsl"
+        DEPENDS "${offline_dir}/effects.hlsl" VERBATIM)
+    string(APPEND offline_index "#include \"${shader}.h\"\n")
+    list(APPEND offline_headers "${offline_gen}/${shader}.h")
+endforeach()
+file(GENERATE OUTPUT "${offline_gen}/shaders.h" CONTENT "${offline_index}")
+add_library(RocketSwapOfflineGraphics SHARED "${offline_dir}/layer.cpp" "${offline_dir}/effects.cpp" "${offline_dir}/layer.def" ${offline_headers})
+target_include_directories(RocketSwapOfflineGraphics PRIVATE "${offline_gen}")
+target_compile_definitions(RocketSwapOfflineGraphics PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_options(RocketSwapOfflineGraphics PRIVATE /W4 /utf-8)
+target_link_libraries(RocketSwapOfflineGraphics PRIVATE user32 dxguid)
+set_target_properties(RocketSwapOfflineGraphics PROPERTIES OUTPUT_NAME "RocketSwap.OfflineGraphics"
+    RUNTIME_OUTPUT_DIRECTORY "${offline_gen}/$<0:>" ARCHIVE_OUTPUT_DIRECTORY "${offline_gen}/$<0:>")
+file(GENERATE OUTPUT "${offline_gen}/layer.rc"
+     CONTENT "#include \"backend/OfflineLayerResource.h\"\nROCKETSWAP_OFFLINE_LAYER 10 \"${offline_gen}/RocketSwap.OfflineGraphics.dll\"\n")
+
+add_executable(RocketSwap WIN32 ${ROCKETSWAP_SOURCES} "${CMAKE_CURRENT_SOURCE_DIR}/assets/app.rc" "${offline_gen}/layer.rc")
+set_source_files_properties("${offline_gen}/layer.rc" PROPERTIES OBJECT_DEPENDS "${offline_gen}/RocketSwap.OfflineGraphics.dll")
+add_dependencies(RocketSwap RocketSwapOfflineGraphics)
+# Finding the game's camera, and how the layer gets in and out of the game folder.
+add_executable(RocketSwapOfflineGraphicsContracts EXCLUDE_FROM_ALL tools/offline-graphics/test.cpp tools/offline-graphics/effects.cpp ${offline_headers})
+target_include_directories(RocketSwapOfflineGraphicsContracts PRIVATE src tools/offline-graphics "${offline_gen}")
+target_compile_definitions(RocketSwapOfflineGraphicsContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(RocketSwapOfflineGraphicsContracts PRIVATE dxguid)
 # Embed the build's asset names so an edited file in the install directory
 # cannot tell the uninstaller to delete arbitrary paths.
 file(GLOB_RECURSE rs_assets CONFIGURE_DEPENDS LIST_DIRECTORIES false

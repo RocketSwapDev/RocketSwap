@@ -1,0 +1,543 @@
+// RocketSwap Offline Graphics. Rocket League loads this as d3d11.dll when it was started
+// without its anti-cheat, and it draws the UE6 Offline effects before the HUD.
+// With the anti-cheat on it only passes calls through and changes nothing.
+#include <windows.h>
+#include <d3d11_1.h>
+#include <dxgi1_2.h>
+#include <tlhelp32.h>
+
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <vector>
+
+#include "effects.h"
+
+extern "C" __declspec(dllexport) const char RocketSwapOfflineGraphics[] = "RocketSwap Offline Graphics 1";
+
+namespace offline {
+namespace {
+namespace fs = std::filesystem;
+
+HMODULE System() {
+    static const HMODULE module = [] {
+        wchar_t folder[MAX_PATH]{};
+        GetSystemDirectoryW(folder, MAX_PATH);
+        return LoadLibraryW((std::wstring(folder) + L"\\d3d11.dll").c_str());
+    }();
+    return module;
+}
+
+fs::path Folder() {
+    wchar_t local[32768]{};
+    if (!GetEnvironmentVariableW(L"LOCALAPPDATA", local, 32768)) return {};
+    return fs::path(local) / L"RocketSwapRS/OfflineGraphics";
+}
+
+// Only the official start without anti-cheat counts. Its programs run first when it is on.
+bool Allowed() {
+    static const bool allowed = [] {
+        for (const wchar_t* name : {L"EasyAntiCheat_x64.dll", L"EasyAntiCheat_EOS_x64.dll", L"EasyAntiCheat.dll"})
+            if (GetModuleHandleW(name)) return false;
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) return false;
+        bool found = false;
+        PROCESSENTRY32W entry{sizeof(entry)};
+        for (BOOL more = Process32FirstW(snapshot, &entry); more && !found; more = Process32NextW(snapshot, &entry))
+            for (const wchar_t* name : {L"RocketLeague_EAC.exe", L"EasyAntiCheat_EOS.exe", L"EasyAntiCheat.exe"})
+                found |= _wcsicmp(entry.szExeFile, name) == 0;
+        CloseHandle(snapshot);
+        return !found;
+    }();
+    return allowed;
+}
+
+// Gives the name d3d11.dll free again right after the game loaded this file, so a later
+// start with the anti-cheat never finds it. Windows keeps the loaded copy working.
+void Park() {
+    static const bool once = [] {
+        HMODULE self = nullptr;
+        wchar_t path[32768]{};
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                reinterpret_cast<LPCWSTR>(&RocketSwapOfflineGraphics), &self) ||
+            !GetModuleFileNameW(self, path, 32768)) return false;
+        const auto parked = fs::path(path).parent_path() / L"RocketSwap.OfflineGraphics.dll";
+        return MoveFileExW(path, parked.c_str(), MOVEFILE_REPLACE_EXISTING) != 0;
+    }();
+    (void)once;
+}
+
+void Log(const char* format, ...) {
+    static FILE* file = [] {
+        std::error_code ec; fs::create_directories(Folder(), ec);
+        return _wfsopen((Folder() / L"layer.log").c_str(), L"w", _SH_DENYWR);
+    }();
+    static int lines = 0;
+    if (!file || ++lines > 4000) return;
+    fprintf(file, "%10.3f ", static_cast<double>(GetTickCount64() % 100000000) / 1000.0);
+    va_list list; va_start(list, format); vfprintf(file, format, list); va_end(list);
+    fputc('\n', file); fflush(file);
+}
+
+struct DepthUse { ID3D11Resource* resource; D3D11_TEXTURE2D_DESC desc; UINT draws; UINT most; };
+struct Probe { ComPtr<ID3D11Buffer> staging; UINT slot = 0, size = 0, draw = 0; bool waiting = false; };
+
+struct State {
+    ID3D11DeviceContext* context = nullptr;   // the game's, alive as long as its device
+    IDXGISwapChain* chain = nullptr;
+    ID3D11Resource* screen = nullptr;         // only compared, never used after a resize
+    UINT width = 0, height = 0;
+    DXGI_FORMAT format{};
+    std::vector<DepthUse> depths;
+    size_t depth = SIZE_MAX;                  // index of the depth in use
+    bool onScreen = false, finished = false, inside = false, broken = false;
+    UINT screenDraws = 0, sceneDraws = 0, lastPicture = 0, pictureAt = 1;
+    UINT64 frame = 0, drawn = 0;
+    Effects effects;
+    Options options;
+    fs::file_time_type optionsTime{};
+    ComPtr<ID3D11Texture2D> saved; UINT savedDraws = 0;     // depth from before the game cleared it
+    CameraSource camera; UINT cameraSlot = 0, cameraDraw = 0, cameraMisses = 0;
+    ComPtr<ID3D11Buffer> cameraNow; bool cameraFresh = false;
+    std::array<Probe, 24> probes;
+    bool compare = false, keyDown = false, capture = false, captured = false;
+    UINT moved = 0;
+    std::string trace; bool tracing = false; UINT traceDraws = 0;
+} g;
+
+using SetTargetsFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*);
+using SetTargetsWritesFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, ID3D11RenderTargetView* const*, ID3D11DepthStencilView*, UINT, UINT, ID3D11UnorderedAccessView* const*, const UINT*);
+using ClearDepthFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11DepthStencilView*, UINT, FLOAT, UINT8);
+using DrawFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT);
+using DrawIndexedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, INT);
+using DrawInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, UINT);
+using DrawIndexedInstancedFn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, UINT, UINT, UINT, INT, UINT);
+using PresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using Present1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+using ResizeFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+PresentFn realPresent; Present1Fn realPresent1; ResizeFn realResize;
+
+// Windows keeps changing the draw functions in the context's own table. The context gets a table of
+// ours instead, and every call looks up what Windows uses at that moment. Slot -1 points to its table.
+template <class T> T Real(ID3D11DeviceContext* context, int slot) {
+    return reinterpret_cast<T>(static_cast<void**>((*reinterpret_cast<void***>(context))[-1])[slot]);
+}
+
+void Trace(const char* format, ...) {
+    if (!g.tracing) return;
+    char text[400]; va_list list; va_start(list, format); vsnprintf(text, sizeof text, format, list); va_end(list);
+    if (g.traceDraws) { char draws[40]; snprintf(draws, sizeof draws, "   %u draws\n", g.traceDraws); g.trace += draws; g.traceDraws = 0; }
+    if (g.trace.size() < 400000) { g.trace += text; g.trace += '\n'; }
+}
+
+void ReadOptions() {
+    std::error_code ec;
+    const auto path = Folder() / L"settings.ini";
+    const auto time = fs::last_write_time(path, ec);
+    if (ec || time == g.optionsTime) return;
+    g.optionsTime = time;
+    Options read; std::ifstream in(path);
+    for (std::string line; std::getline(in, line);) {
+        const auto cut = line.find('=');
+        if (cut == std::string::npos) continue;
+        const std::string name = line.substr(0, cut); const float value = strtof(line.c_str() + cut + 1, nullptr);
+        if (!(value >= 0.0f && value <= 4.0f)) continue;
+        if (name == "enabled") read.enabled = value != 0.0f; else if (name == "quality") read.quality = static_cast<int>(value);
+        else if (name == "light") read.light = value; else if (name == "shade") read.shade = value;
+        else if (name == "reflections") read.reflections = value; else if (name == "haze") read.haze = value;
+        else if (name == "beams") read.beams = value; else if (name == "glow") read.glow = value;
+        else if (name == "grade") read.grade = value; else if (name == "sharpness") read.sharpness = value;
+        else if (name == "saturation") read.saturation = value; else if (name == "contrast") read.contrast = value;
+        else if (name == "exposure") read.exposure = value;
+    }
+    g.options = read;
+}
+
+// ---------------------------------------------------------------- captures, to tune the look afterwards
+void Save(const fs::path& path, ID3D11Texture2D* texture) {
+    if (!texture) return;
+    ComPtr<ID3D11Device> device; g.context->GetDevice(&device);
+    D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
+    desc.Usage = D3D11_USAGE_STAGING; desc.BindFlags = 0; desc.MiscFlags = 0; desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+    ComPtr<ID3D11Texture2D> staging; D3D11_MAPPED_SUBRESOURCE map{};
+    if (FAILED(device->CreateTexture2D(&desc, nullptr, &staging))) return;
+    g.context->CopyResource(staging.Get(), texture);
+    if (FAILED(g.context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &map))) return;
+    std::ofstream out(path, std::ios::binary);
+    const UINT head[4] = {desc.Width, desc.Height, static_cast<UINT>(desc.Format), 4};
+    out.write(reinterpret_cast<const char*>(head), sizeof head);
+    for (UINT y = 0; y < desc.Height; ++y) out.write(static_cast<const char*>(map.pData) + y * map.RowPitch, desc.Width * 4);
+    g.context->Unmap(staging.Get(), 0);
+}
+
+void Capture(ID3D11Texture2D* screen) {
+    SYSTEMTIME t{}; GetLocalTime(&t); wchar_t name[40]; swprintf_s(name, L"capture-%02u%02u%02u", t.wHour, t.wMinute, t.wSecond);
+    const auto folder = Folder() / name; std::error_code ec; fs::create_directories(folder, ec);
+    Save(folder / L"before.raw", g.effects.PictureBefore()); Save(folder / L"after.raw", screen); Save(folder / L"distance.raw", g.effects.DistanceImage());
+    std::ofstream(folder / L"frame.txt") << g.trace;
+    std::ofstream info(folder / L"info.txt");
+    info << "camera=" << g.camera.known << " slot=" << g.cameraSlot << " at=" << g.camera.at << " flipped=" << g.camera.flipped << " position=" << g.camera.position
+         << " tanX=" << g.camera.tanX << " tanY=" << g.camera.tanY << " scale=" << g.camera.scale << " offset=" << g.camera.offset
+         << "\nmilliseconds=" << g.effects.Milliseconds() << "\n";
+    Log("captured");
+}
+
+// ---------------------------------------------------------------- the game's camera
+void CopyCamera(UINT draw) {
+    ID3D11DeviceContext* context = g.context;
+    if (g.camera.known) {
+        if (draw != g.cameraDraw) return;
+        ComPtr<ID3D11Buffer> buffer; context->VSGetConstantBuffers(g.cameraSlot, 1, &buffer);
+        if (!buffer) return;
+        D3D11_BUFFER_DESC desc{}, mine{}; buffer->GetDesc(&desc);
+        if (g.cameraNow) g.cameraNow->GetDesc(&mine);
+        if (mine.ByteWidth != desc.ByteWidth) {
+            ComPtr<ID3D11Device> device; context->GetDevice(&device);
+            const CD3D11_BUFFER_DESC raw(desc.ByteWidth, D3D11_BIND_SHADER_RESOURCE, D3D11_USAGE_DEFAULT, 0, D3D11_RESOURCE_MISC_BUFFER_ALLOW_RAW_VIEWS);
+            if (FAILED(device->CreateBuffer(&raw, nullptr, g.cameraNow.ReleaseAndGetAddressOf()))) return;
+        }
+        context->CopyResource(g.cameraNow.Get(), buffer.Get());
+        g.cameraFresh = true;
+    }
+    // Look for it, or check now and then that it is still there.
+    const bool search = !g.camera.known && (draw == 8 || draw == 30 || draw == 100 || draw == 300);
+    if (!search && !(g.camera.known && g.frame % 16 == 0)) return;
+    for (UINT slot = g.camera.known ? g.cameraSlot : 0; slot < (g.camera.known ? g.cameraSlot + 1 : 4); ++slot) {
+        ComPtr<ID3D11Buffer> buffer; context->VSGetConstantBuffers(slot, 1, &buffer);
+        if (!buffer) continue;
+        D3D11_BUFFER_DESC desc{}; buffer->GetDesc(&desc);
+        Probe* probe = nullptr;
+        for (auto& p : g.probes) if (!p.waiting) { probe = &p; break; }
+        if (!probe || desc.ByteWidth > 65536) continue;
+        if (!probe->staging || probe->size != desc.ByteWidth) {
+            ComPtr<ID3D11Device> device; context->GetDevice(&device);
+            const CD3D11_BUFFER_DESC staging(desc.ByteWidth, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+            if (FAILED(device->CreateBuffer(&staging, nullptr, probe->staging.ReleaseAndGetAddressOf()))) continue;
+            probe->size = desc.ByteWidth;
+        }
+        context->CopyResource(probe->staging.Get(), buffer.Get());
+        probe->slot = slot; probe->draw = draw; probe->waiting = true;
+    }
+}
+
+void ReadProbes() {
+    const float aspect = g.height ? static_cast<float>(g.width) / static_cast<float>(g.height) : 1.0f;
+    for (auto& probe : g.probes) {
+        if (!probe.waiting) continue;
+        D3D11_MAPPED_SUBRESOURCE map{};
+        const HRESULT hr = g.context->Map(probe.staging.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
+        if (hr == DXGI_ERROR_WAS_STILL_DRAWING) continue;
+        probe.waiting = false;
+        if (FAILED(hr)) continue;
+        CameraSource found;
+        const bool ok = FindCamera(static_cast<const float*>(map.pData), std::min(probe.size, 4096u) / 4, aspect, found);
+        g.context->Unmap(probe.staging.Get(), 0);
+        if (ok && (!g.camera.known || (probe.slot == g.cameraSlot && probe.draw == g.cameraDraw))) {
+            if (!g.camera.known || found.at != g.camera.at) {
+                Log("camera found: slot %u, byte %u, flipped %d, position %u, tan %.4f %.4f, depth %.6f %.4f, draw %u", probe.slot, found.at, found.flipped,
+                    found.position, found.tanX, found.tanY, found.scale, found.offset, probe.draw);
+                g.effects.Forget();
+            }
+            g.camera = found; g.cameraSlot = probe.slot; g.cameraDraw = probe.draw; g.cameraMisses = 0;
+        } else if (!ok && g.camera.known && ++g.cameraMisses > 40) {
+            Log("camera lost"); g.camera.known = false; g.cameraMisses = 0;
+        }
+    }
+}
+
+// ---------------------------------------------------------------- drawing the effects
+bool Ready() {
+    return g.chain && !g.broken && g.options.enabled && !g.compare && !g.finished && g.sceneDraws >= 40;
+}
+
+void DrawEffectsInner(bool beforeHud) {
+    size_t best = SIZE_MAX; UINT most = 0;
+    for (size_t i = 0; i < g.depths.size(); ++i) if (g.depths[i].most > most) { most = g.depths[i].most; best = i; }
+    if (best == SIZE_MAX) return;
+    ComPtr<ID3D11Texture2D> depth, screen;
+    if (g.saved && g.savedDraws == most && g.depths[best].draws < most) depth = g.saved;
+    else if (FAILED(g.depths[best].resource->QueryInterface(IID_PPV_ARGS(&depth)))) return;
+    if (FAILED(g.chain->GetBuffer(0, IID_PPV_ARGS(&screen)))) return;
+    if (!g.cameraFresh && g.camera.known) g.effects.Forget();
+    if (!g.effects.Render(g.context, screen.Get(), depth.Get(), g.cameraFresh ? g.cameraNow.Get() : nullptr, g.camera, g.options)) {
+        g.broken = true; Log("effects stopped: %s", g.effects.Error().c_str());
+        return;
+    }
+    if (++g.drawn == 1) Log("effects run: %ux%u, picture format %d, depth %ux%u format %d, %u draws, before the HUD: %s", g.width, g.height, g.format,
+                            g.depths[best].desc.Width, g.depths[best].desc.Height, g.depths[best].desc.Format, most, beforeHud ? "yes" : "no");
+    if (g.drawn == 100 || g.drawn % 1800 == 0) Log("effects take %.2f ms", g.effects.Milliseconds());
+    if (g.capture && g.tracing) { Capture(screen.Get()); g.captured = true; }
+}
+
+// A mistake in here must never close the game.
+void DrawEffects(bool beforeHud) {
+    g.finished = true; g.inside = true;
+    __try { DrawEffectsInner(beforeHud); } __except (EXCEPTION_EXECUTE_HANDLER) { g.broken = true; Log("effects stopped after error 0x%08lx", GetExceptionCode()); }
+    g.inside = false;
+}
+
+void Targets(UINT count, ID3D11RenderTargetView* const* views, ID3D11DepthStencilView* depth) {
+    g.onScreen = false; g.depth = SIZE_MAX;
+    ComPtr<ID3D11Resource> target;
+    if (count && count <= 8 && views && views[0]) { views[0]->GetResource(&target); g.onScreen = target.Get() == g.screen; }
+    if (depth) {
+        ComPtr<ID3D11Resource> resource; depth->GetResource(&resource);
+        for (size_t i = 0; i < g.depths.size(); ++i) if (g.depths[i].resource == resource.Get()) { g.depth = i; break; }
+        if (g.depth == SIZE_MAX) {
+            ComPtr<ID3D11Texture2D> texture; D3D11_TEXTURE2D_DESC desc{};
+            if (SUCCEEDED(resource.As(&texture))) texture->GetDesc(&desc);
+            // The scene can be drawn smaller than the window, with the same shape.
+            const bool shape = desc.Height && g.height && desc.ArraySize == 1 && desc.Width * 2 >= g.width &&
+                               std::abs(static_cast<float>(desc.Width) / desc.Height - static_cast<float>(g.width) / g.height) < 0.02f;
+            if (shape) { g.depths.push_back({resource.Get(), desc, 0, 0}); g.depth = g.depths.size() - 1; }
+        }
+    }
+    if (g.tracing) {
+        D3D11_TEXTURE2D_DESC a{}, b{}; ComPtr<ID3D11Texture2D> t;
+        if (target && SUCCEEDED(target.As(&t))) t->GetDesc(&a);
+        if (depth) { ComPtr<ID3D11Resource> r; depth->GetResource(&r); ComPtr<ID3D11Texture2D> d; if (SUCCEEDED(r.As(&d))) d->GetDesc(&b);
+                     Trace("targets %u: %p %ux%u format %d x%u%s, depth %p %ux%u format %d x%u", count, target.Get(), a.Width, a.Height, a.Format, a.SampleDesc.Count, g.onScreen ? " SCREEN" : "", r.Get(), b.Width, b.Height, b.Format, b.SampleDesc.Count); }
+        else Trace("targets %u: %p %ux%u format %d x%u%s", count, target.Get(), a.Width, a.Height, a.Format, a.SampleDesc.Count, g.onScreen ? " SCREEN" : "");
+    }
+}
+
+// Tells the finished picture from the HUD: one or two triangles over the whole screen, not see-through,
+// that show an image of the scene.
+bool IsPicture(UINT count) {
+    if (count < 3 || count > 6) return false;
+    D3D11_VIEWPORT view{}; UINT views = 1; g.context->RSGetViewports(&views, &view);
+    if (!views || view.Width < g.width * 0.98f || view.Height < g.height * 0.98f) return false;
+    ComPtr<ID3D11BlendState> blend; float factor[4]; UINT mask = 0; g.context->OMGetBlendState(&blend, factor, &mask);
+    if (blend) { D3D11_BLEND_DESC desc{}; blend->GetDesc(&desc); if (desc.RenderTarget[0].BlendEnable) return false; }
+    ComPtr<ID3D11ShaderResourceView> images[4]; g.context->PSGetShaderResources(0, 4, images[0].GetAddressOf());
+    for (auto& image : images) {
+        if (!image) continue;
+        ComPtr<ID3D11Resource> resource; image->GetResource(&resource);
+        ComPtr<ID3D11Texture2D> texture; if (FAILED(resource.As(&texture))) continue;
+        D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
+        if ((desc.BindFlags & D3D11_BIND_RENDER_TARGET) && desc.Width * 2 >= g.width && desc.Height * 2 >= g.height) return true;
+    }
+    return false;
+}
+
+void BeforeDraw(UINT count) {
+    if (g.tracing) ++g.traceDraws;
+    if (g.onScreen) {
+        // The HUD starts right after the last picture. Where that was is known from the frame before.
+        if (g.sceneDraws < 40) return;
+        if (++g.screenDraws == g.pictureAt + 1 && Ready()) DrawEffects(true);
+        if (g.screenDraws <= 24 && IsPicture(count)) g.lastPicture = g.screenDraws;
+    } else if (g.depth != SIZE_MAX) {
+        auto& use = g.depths[g.depth];
+        use.most = std::max(use.most, ++use.draws);
+        CopyCamera(++g.sceneDraws);
+    }
+}
+
+bool Mine(ID3D11DeviceContext* context) { return context == g.context && !g.inside; }
+
+void STDMETHODCALLTYPE SetTargets(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d) {
+    Real<SetTargetsFn>(c, 33)(c, n, v, d); if (Mine(c)) Targets(n, v, d);
+}
+void STDMETHODCALLTYPE SetTargetsWrites(ID3D11DeviceContext* c, UINT n, ID3D11RenderTargetView* const* v, ID3D11DepthStencilView* d, UINT s, UINT k, ID3D11UnorderedAccessView* const* w, const UINT* i) {
+    Real<SetTargetsWritesFn>(c, 34)(c, n, v, d, s, k, w, i); if (Mine(c) && n != D3D11_KEEP_RENDER_TARGETS_AND_DEPTH_STENCIL) Targets(n, v, d);
+}
+void STDMETHODCALLTYPE ClearDepth(ID3D11DeviceContext* c, ID3D11DepthStencilView* d, UINT flags, FLOAT depth, UINT8 stencil) {
+    if (Mine(c) && d && (flags & D3D11_CLEAR_DEPTH)) {
+        ComPtr<ID3D11Resource> resource; d->GetResource(&resource);
+        Trace("clear depth %p to %.1f", resource.Get(), depth);
+        for (auto& use : g.depths) if (use.resource == resource.Get()) {
+            // Some engines clear the depth again for things drawn on top; keep the real scene.
+            if (use.draws >= 40 && use.draws == use.most && use.draws > g.savedDraws && use.desc.SampleDesc.Count == 1) {
+                D3D11_TEXTURE2D_DESC have{}; if (g.saved) g.saved->GetDesc(&have);
+                if (have.Width != use.desc.Width || have.Height != use.desc.Height || have.Format != use.desc.Format) {
+                    ComPtr<ID3D11Device> device; c->GetDevice(&device); g.saved.Reset();
+                    if (FAILED(device->CreateTexture2D(&use.desc, nullptr, &g.saved))) g.saved.Reset();
+                }
+                if (g.saved) { c->CopyResource(g.saved.Get(), use.resource); g.savedDraws = use.draws; }
+            }
+            use.draws = 0;
+        }
+    }
+    Real<ClearDepthFn>(c, 53)(c, d, flags, depth, stencil);
+}
+void STDMETHODCALLTYPE Draw(ID3D11DeviceContext* c, UINT n, UINT s) { if (Mine(c)) BeforeDraw(n); Real<DrawFn>(c, 13)(c, n, s); }
+void STDMETHODCALLTYPE DrawIndexed(ID3D11DeviceContext* c, UINT n, UINT s, INT b) { if (Mine(c)) BeforeDraw(n); Real<DrawIndexedFn>(c, 12)(c, n, s, b); }
+void STDMETHODCALLTYPE DrawInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, UINT f) { if (Mine(c)) BeforeDraw(n); Real<DrawInstancedFn>(c, 21)(c, n, i, s, f); }
+void STDMETHODCALLTYPE DrawIndexedInstanced(ID3D11DeviceContext* c, UINT n, UINT i, UINT s, INT b, UINT f) { if (Mine(c)) BeforeDraw(n); Real<DrawIndexedInstancedFn>(c, 20)(c, n, i, s, b, f); }
+
+template <class T> void Patch(void* object, int index, T replacement, T& original) {
+    void** slot = *static_cast<void***>(object) + index;
+    if (*slot == reinterpret_cast<void*>(replacement)) return;
+    DWORD protection = 0;
+    if (!VirtualProtect(slot, sizeof(void*), PAGE_EXECUTE_READWRITE, &protection)) return;
+    original = reinterpret_cast<T>(*slot);
+    InterlockedExchangePointer(slot, reinterpret_cast<void*>(replacement));
+    VirtualProtect(slot, sizeof(void*), protection, &protection);
+}
+
+// Small jumps to the same slot of the real table, for everything that is not watched.
+constexpr int slots = 256;
+BYTE* Jumps() {
+    static BYTE* const jumps = [] {
+        auto* code = static_cast<BYTE*>(VirtualAlloc(nullptr, slots * 16, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE));
+        if (!code) return code;
+        for (int i = 0; i < slots; ++i) {
+            // mov rax, [rcx]; mov rax, [rax - 8]; jmp [rax + i * 8]
+            const BYTE jump[] = {0x48, 0x8B, 0x01, 0x48, 0x8B, 0x40, 0xF8, 0xFF, 0xA0};
+            const int at = i * 8;
+            memcpy(code + i * 16, jump, sizeof jump); memcpy(code + i * 16 + sizeof jump, &at, sizeof at);
+        }
+        DWORD old = 0;
+        if (!VirtualProtect(code, slots * 16, PAGE_EXECUTE_READ, &old)) return static_cast<BYTE*>(nullptr);
+        FlushInstructionCache(GetCurrentProcess(), code, slots * 16);
+        return code;
+    }();
+    return jumps;
+}
+
+bool HookContext(ID3D11DeviceContext* context) {
+    BYTE* jumps = Jumps();
+    if (!jumps) return false;
+    void*** object = reinterpret_cast<void***>(context);
+    if ((*object)[13] == reinterpret_cast<void*>(&Draw)) return true;
+    // Stays for as long as the game runs, a context can outlive its device.
+    auto** table = static_cast<void**>(HeapAlloc(GetProcessHeap(), 0, (slots + 1) * sizeof(void*)));
+    if (!table) return false;
+    *table++ = *object;
+    for (int i = 0; i < slots; ++i) table[i] = jumps + i * 16;
+    table[12] = reinterpret_cast<void*>(&DrawIndexed); table[13] = reinterpret_cast<void*>(&Draw);
+    table[20] = reinterpret_cast<void*>(&DrawIndexedInstanced); table[21] = reinterpret_cast<void*>(&DrawInstanced);
+    table[33] = reinterpret_cast<void*>(&SetTargets); table[34] = reinterpret_cast<void*>(&SetTargetsWrites);
+    table[53] = reinterpret_cast<void*>(&ClearDepth);
+    InterlockedExchangePointer(reinterpret_cast<void**>(object), table);
+    return true;
+}
+
+void Keys() {
+    DWORD process = 0; GetWindowThreadProcessId(GetForegroundWindow(), &process);
+    const bool down = process == GetCurrentProcessId() && (GetAsyncKeyState(VK_F10) & 0x8000);
+    if (down && !g.keyDown) {
+        if (GetAsyncKeyState(VK_CONTROL) & 0x8000) g.capture = true;
+        else { g.compare = !g.compare; g.effects.Forget(); Log("effects %s with F10", g.compare ? "off" : "on"); }
+    }
+    g.keyDown = down;
+}
+
+void BeforePresent(IDXGISwapChain* chain) {
+    ComPtr<ID3D11Device> device, mine;
+    if (!g.context || FAILED(chain->GetDevice(IID_PPV_ARGS(&device)))) return;
+    g.context->GetDevice(&mine);
+    if (device != mine) return;
+    DXGI_SWAP_CHAIN_DESC desc{}; chain->GetDesc(&desc);
+    if (chain != g.chain && g.chain && desc.BufferDesc.Width * desc.BufferDesc.Height < g.width * g.height) return;   // a smaller second window
+    ComPtr<ID3D11Texture2D> screen;
+    if (FAILED(chain->GetBuffer(0, IID_PPV_ARGS(&screen)))) return;
+    D3D11_TEXTURE2D_DESC size{}; screen->GetDesc(&size);
+    if (chain != g.chain || size.Width != g.width || size.Height != g.height || size.Format != g.format) {
+        Log("window %ux%u, format %d, samples %u, buffers %u, effect %d", size.Width, size.Height, size.Format, size.SampleDesc.Count, desc.BufferCount, desc.SwapEffect);
+        g.broken = false;
+    } else if (Ready()) DrawEffects(false);          // nothing was drawn after the scene, like with a hidden HUD
+    Trace("present"); 
+    if (g.tracing && (!g.capture || g.captured)) { g.tracing = g.capture = g.captured = false; }
+    else if (g.capture && !g.tracing) { g.tracing = true; g.trace.clear(); g.traceDraws = 0; }
+    g.chain = chain; g.screen = screen.Get(); g.width = size.Width; g.height = size.Height; g.format = size.Format;
+    g.depths.clear(); g.depth = SIZE_MAX; g.onScreen = g.finished = g.cameraFresh = false;
+    if (g.sceneDraws >= 40) {
+        const UINT at = g.lastPicture ? g.lastPicture : 1;
+        if (at != g.pictureAt && ++g.moved <= 20) Log("the picture is screen draw %u of %u", at, g.screenDraws);
+        g.pictureAt = at;
+    }
+    g.screenDraws = g.sceneDraws = g.savedDraws = g.lastPicture = 0;
+    ReadProbes(); Keys();
+    if (++g.frame % 60 == 1) ReadOptions();
+}
+
+void GuardedPresent(IDXGISwapChain* chain) {
+    g.inside = true;
+    __try { BeforePresent(chain); } __except (EXCEPTION_EXECUTE_HANDLER) { if (!g.broken) Log("stopped after error 0x%08lx", GetExceptionCode()); g.broken = true; }
+    g.inside = false;
+}
+HRESULT STDMETHODCALLTYPE Present(IDXGISwapChain* c, UINT sync, UINT flags) {
+    if (!g.inside && !(flags & DXGI_PRESENT_TEST)) GuardedPresent(c);
+    return realPresent(c, sync, flags);
+}
+HRESULT STDMETHODCALLTYPE Present1(IDXGISwapChain1* c, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* p) {
+    if (!g.inside && !(flags & DXGI_PRESENT_TEST)) GuardedPresent(c);
+    return realPresent1(c, sync, flags, p);
+}
+HRESULT STDMETHODCALLTYPE Resize(IDXGISwapChain* c, UINT n, UINT w, UINT h, DXGI_FORMAT f, UINT flags) {
+    if (c == g.chain) { g.screen = nullptr; g.width = g.height = 0; g.onScreen = false; g.effects.Forget(); }
+    return realResize(c, n, w, h, f, flags);
+}
+
+void HookWindow(ID3D11Device* device) {
+    ComPtr<IDXGIDevice> dxgi; ComPtr<IDXGIAdapter> adapter; ComPtr<IDXGIFactory> factory;
+    if (FAILED(device->QueryInterface(IID_PPV_ARGS(&dxgi))) || FAILED(dxgi->GetAdapter(&adapter)) || FAILED(adapter->GetParent(IID_PPV_ARGS(&factory)))) return;
+    const HWND window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr, nullptr, nullptr);
+    DXGI_SWAP_CHAIN_DESC desc{}; desc.BufferCount = 1; desc.BufferDesc.Width = desc.BufferDesc.Height = 8;
+    desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM; desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT; desc.OutputWindow = window;
+    desc.SampleDesc.Count = 1; desc.Windowed = TRUE;
+    ComPtr<IDXGISwapChain> chain; ComPtr<IDXGISwapChain1> chain1;
+    const HRESULT hr = factory->CreateSwapChain(device, &desc, &chain);
+    if (SUCCEEDED(hr)) {
+        Patch(chain.Get(), 8, &Present, realPresent); Patch(chain.Get(), 13, &Resize, realResize);
+        if (SUCCEEDED(chain.As(&chain1))) Patch(chain1.Get(), 22, &Present1, realPresent1);
+    } else Log("no window hook 0x%08lx", hr);
+    chain1.Reset(); chain.Reset(); DestroyWindow(window);
+}
+
+void Attach(ID3D11Device* device) {
+    if (!Allowed() || !device) return;
+    g.inside = true;
+    __try {
+        static bool hooked = false;
+        if (!hooked) { hooked = true; Log("RocketSwap Offline Graphics, game started without anti-cheat"); HookWindow(device); ReadOptions(); }
+        ID3D11DeviceContext* context = nullptr; device->GetImmediateContext(&context);
+        if (context) { g.context = context; g.chain = nullptr; g.screen = nullptr; g.width = g.height = 0;
+                       if (!HookContext(context)) { g.broken = true; Log("the game's drawing could not be watched"); } context->Release(); }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { g.broken = true; }
+    g.inside = false;
+}
+}  // namespace
+
+HRESULT WINAPI CreateDevice(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags, const D3D_FEATURE_LEVEL* levels, UINT count,
+                            UINT sdk, ID3D11Device** device, D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
+    Park();
+    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(System(), "D3D11CreateDevice"));
+    if (!real) return E_FAIL;
+    const HRESULT hr = real(adapter, type, software, flags, levels, count, sdk, device, level, context);
+    // The game asks with a context; overlays and probes that only look at the device are left alone.
+    if (SUCCEEDED(hr) && device && context && (*device)->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) Attach(*device);
+    return hr;
+}
+HRESULT WINAPI CreateDeviceAndSwapChain(IDXGIAdapter* adapter, D3D_DRIVER_TYPE type, HMODULE software, UINT flags, const D3D_FEATURE_LEVEL* levels, UINT count,
+                                        UINT sdk, const DXGI_SWAP_CHAIN_DESC* desc, IDXGISwapChain** chain, ID3D11Device** device,
+                                        D3D_FEATURE_LEVEL* level, ID3D11DeviceContext** context) {
+    Park();
+    const auto real = reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(GetProcAddress(System(), "D3D11CreateDeviceAndSwapChain"));
+    if (!real) return E_FAIL;
+    const HRESULT hr = real(adapter, type, software, flags, levels, count, sdk, desc, chain, device, level, context);
+    if (SUCCEEDED(hr) && device && context && (*device)->GetFeatureLevel() >= D3D_FEATURE_LEVEL_11_0) Attach(*device);
+    return hr;
+}
+}  // namespace offline
+
+// Everything else goes straight to Windows.
+using Any = UINT_PTR(WINAPI*)(UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR, UINT_PTR);
+#define PASS(name) extern "C" UINT_PTR WINAPI Pass_##name(UINT_PTR a, UINT_PTR b, UINT_PTR c, UINT_PTR d, UINT_PTR e, UINT_PTR f, UINT_PTR g, UINT_PTR h, UINT_PTR i, UINT_PTR j, UINT_PTR k, UINT_PTR l) { \
+    static const auto real = reinterpret_cast<Any>(GetProcAddress(offline::System(), #name)); \
+    return real ? real(a, b, c, d, e, f, g, h, i, j, k, l) : static_cast<UINT_PTR>(E_NOTIMPL); }
+#include "passthrough.h"
+extern "C" HRESULT WINAPI Hook_D3D11CreateDevice(IDXGIAdapter* a, D3D_DRIVER_TYPE b, HMODULE c, UINT d, const D3D_FEATURE_LEVEL* e, UINT f, UINT g, ID3D11Device** h, D3D_FEATURE_LEVEL* i, ID3D11DeviceContext** j) {
+    return offline::CreateDevice(a, b, c, d, e, f, g, h, i, j);
+}
+extern "C" HRESULT WINAPI Hook_D3D11CreateDeviceAndSwapChain(IDXGIAdapter* a, D3D_DRIVER_TYPE b, HMODULE c, UINT d, const D3D_FEATURE_LEVEL* e, UINT f, UINT g, const DXGI_SWAP_CHAIN_DESC* h, IDXGISwapChain** i, ID3D11Device** j, D3D_FEATURE_LEVEL* k, ID3D11DeviceContext** l) {
+    return offline::CreateDeviceAndSwapChain(a, b, c, d, e, f, g, h, i, j, k, l);
+}
+BOOL WINAPI DllMain(HINSTANCE module, DWORD reason, void*) {
+    if (reason == DLL_PROCESS_ATTACH) DisableThreadLibraryCalls(module);
+    return TRUE;
+}

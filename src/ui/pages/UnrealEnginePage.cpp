@@ -28,6 +28,8 @@ struct Engine { const char* name; const char* badge; const char* detail; };
 constexpr Engine kEngines[] = {
     {"Unreal Engine 3", "Default", "The normal Rocket League look. Nothing changes in your game."},
     {"UE6 Style", "Experimental", "Tall 3D grass, film colors and deeper shadows, inspired by Unreal Engine 6."},
+    {"UE6 Offline", "No online", "UE6 Style plus ray marched lighting, shadows, reflections and light beams. Runs without the anti-cheat, "
+                                 "so only for free play, training, bots, LAN and replays."},
 };
 
 float EngineCardHeight(float width, const Engine& engine) {
@@ -90,23 +92,28 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
 
     // --- engine ---------------------------------------------------------
     {
-        const int columns = width >= 620.0f * scale ? 2 : 1;
+        constexpr int count = static_cast<int>(std::size(kEngines));
+        const int columns = width >= 820.0f * scale ? count : 1;
         const float gap = m.md;
         const float cardWidth = (width - gap * static_cast<float>(columns - 1)) / static_cast<float>(columns);
         float cardHeight = 0.0f;
         for (const auto& engine : kEngines) cardHeight = std::max(cardHeight, EngineCardHeight(cardWidth, engine));
         cardHeight = std::ceil(cardHeight);
-        const int rows = columns == 2 ? 1 : 2;
+        const int rows = columns == 1 ? count : 1;
+        const int current = settings_.Offline() ? 2 : settings_.enabled ? 1 : 0;
         const ImRect grid = TakeTop(area, cardHeight * static_cast<float>(rows) + gap * static_cast<float>(rows - 1));
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < count; ++i) {
             const float x = grid.Min.x + static_cast<float>(i % columns) * (cardWidth + gap);
             const float y = grid.Min.y + static_cast<float>(i / columns) * (cardHeight + gap);
-            const bool selected = settings_.enabled == (i == 1);
-            if (EngineCard(i ? "##engineUe6" : "##engineUe3", ImRect(x, y, x + cardWidth, y + cardHeight), kEngines[i], selected) && !selected) {
+            const bool selected = current == i;
+            static constexpr const char* ids[] = {"##engineUe3", "##engineUe6", "##engineOffline"};
+            if (EngineCard(ids[i], ImRect(x, y, x + cardWidth, y + cardHeight), kEngines[i], selected) && !selected) {
                 const auto before = settings_;
-                settings_.enabled = i == 1;
+                settings_.enabled = i > 0;
+                settings_.offline = i == 2;
                 if (save(before)) {
-                    std::string text = i ? "Turned on for your next launch. The first launch takes a bit longer."
+                    std::string text = i == 2 ? "Turned on for your next launch. RocketSwap starts the game without its anti-cheat."
+                                     : i ? "Turned on for your next launch. The first launch takes a bit longer."
                                          : "Your next launch uses the normal look.";
                     auto tone = ToastTone::Success;
                     context.services.game->Refresh();
@@ -175,6 +182,34 @@ void UnrealEnginePage::Draw(const ImRect& content, PageContext& context) {
         }
         if (changed) save(before);
         SkipTop(area, m.x3l);
+
+        // --- UE6 Offline --------------------------------------------------
+        if (settings_.Offline()) {
+            const char* about = "Press F10 in the game to compare. If something looks wrong, press Ctrl+F10 to save a capture you can send us. "
+                                "To play online again, pick another engine or just launch normally.";
+            SectionHeading(TakeTop(area, SectionHeadingHeight("UE6 Offline options", about, width) + m.md), "UE6 Offline options", about);
+            static constexpr Row offlineRows[] = {
+                {"Lighting quality", "More rays look smoother and cost more FPS."},
+                {"Epic starts without the anti-cheat", "Turn this on only after adding -noeac to Rocket League's launch options in Epic. Then you don't need the "
+                                                       "extra click. Remove it there to play online."},
+            };
+            static const std::vector<std::string> qualities{"Balanced", "High", "Ultra"};
+            float height = 0.0f;
+            for (const auto& row : offlineRows) height += ListRowHeight(row.detail, width - dropdownWidth - m.xl * 3.0f);
+            ImRect box = TakeTop(area, height + m.md * 2.0f);
+            Surface(box);
+            box = Inset(box, 0.0f, m.md);
+            const auto old = settings_;
+            const ImRect first = TakeTop(box, ListRowHeight(offlineRows[0].detail, width - dropdownWidth - m.xl * 3.0f));
+            RowDivider(ImRect(first.Min.x, first.Max.y, first.Max.x, first.Max.y + 1.0f), m.xl);
+            bool offlineChanged = Dropdown("##offlineQuality", ListRow(first, offlineRows[0].title, offlineRows[0].detail, dropdownWidth, false, DropdownHeight()),
+                                           qualities, settings_.offlineQuality);
+            const ImRect second = TakeTop(box, ListRowHeight(offlineRows[1].detail, width - dropdownWidth - m.xl * 3.0f));
+            offlineChanged |= Toggle(offlineRows[1].title, ListRow(second, offlineRows[1].title, offlineRows[1].detail, ToggleSize().x, false, ToggleSize().y),
+                                     settings_.epicNoEac);
+            if (offlineChanged) save(old);
+            SkipTop(area, m.x3l);
+        }
 
         // --- maxed or not ------------------------------------------------
         const auto level = CurrentGraphicsLevel();

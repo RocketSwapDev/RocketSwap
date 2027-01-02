@@ -15,6 +15,7 @@
 #include "backend/NativeAvatar.h"
 #include "backend/Appearance.h"
 #include "backend/EngineStyle.h"
+#include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "backend/CustomCars.h"
 #include "backend/WheelTrim.h"
@@ -3657,6 +3658,12 @@ public:
             lastError_ = "Rocket League's game folder was not found. Select its folder in Settings before launching. [RS-F02]";
             return false;
         }
+        // Nothing of UE6 Offline may be in the way of a start with the anti-cheat.
+        const auto engineStyle = LoadEngineStyle();
+        if (!RemoveOfflineGraphics(launchRoot)) {
+            lastError_ = "UE6 Offline's graphics file is still in Rocket League's Binaries\\Win64 folder. Delete d3d11.dll there and try again.";
+            return false;
+        }
         launchProgress.Start(launch_step::Menu);
         // UE6 Style is applied on top of everything else, so undo it first.
         const auto styleRecovery = RestoreEngineStyle(ExecutableFolder() / L"assets");
@@ -3979,17 +3986,26 @@ public:
                                           // Match the original C# launcher flow.
                                           ? L"com.epicgames.launcher://apps/Sugar?action=launch&silent=true"
                                           : L"heroic://launch/rocket-league";
+        if (engineStyle.Offline()) {
+            if (!ArmOfflineGraphics(launchRoot, engineStyle, lastError_)) { rollbackNameProxy(); return false; }
+            // Each launcher's own start without the anti-cheat. Epic accepts no extra arguments in a
+            // link, so the player picks it there, unless -noeac is in Epic's launch options.
+            if (platform == LaunchPlatform::Steam) target = L"steam://launch/252950/option1";
+            else if (platform != LaunchPlatform::Epic) target = L"heroic://launch?appName=Sugar&runner=legendary&arg=-noeac";
+            else if (!engineStyle.epicNoEac) target = L"com.epicgames.launcher://";
+        }
         // Launcher protocols are the supported ownership-aware way to start
         // Rocket League. Steam accepts launch options after the URL; Epic and
         // Heroic own their argument forwarding and are opened without a fake
         // command-line parameter.
         const std::wstring wideArgs = Wide(arguments);
         const wchar_t* parameters =
-            platform == LaunchPlatform::Steam && !wideArgs.empty() ? wideArgs.c_str() : nullptr;
+            platform == LaunchPlatform::Steam && !wideArgs.empty() && !engineStyle.Offline() ? wideArgs.c_str() : nullptr;
         const HINSTANCE result =
             ShellExecuteW(nullptr, L"open", target, parameters, nullptr, SW_SHOWNORMAL);
         if (reinterpret_cast<INT_PTR>(result) <= 32) {
             lastError_ = "Windows could not open the selected launcher. Verify it is installed and associated with its launch protocol.";
+            if (engineStyle.Offline()) RemoveOfflineGraphics(launchRoot);
             rollbackNameProxy();
             return false;
         }

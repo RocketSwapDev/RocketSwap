@@ -1,0 +1,484 @@
+// UE6 Offline: lighting added on top of the finished picture, from its colors and depth.
+// Everything here is ray marched in screen space, so light from things outside the
+// picture is not known. Positions are relative to the camera, along the world's axes.
+
+cbuffer Settings : register(b0) {
+    uint2 Size; uint2 Half;
+    uint Frame; uint CameraKnown; uint Rays; uint Steps;
+    float GiStrength; float AoStrength; float ReflectionStrength; float HazeStrength;
+    float BeamStrength; float BloomStrength; float GradeStrength; float Sharpness;
+    float Saturation; float Contrast; float Exposure; uint Reset;
+    float4 Projection;          // used while the game's camera is unknown: tan x, tan y, depth scale, depth offset
+    uint Flipped; uint PositionAt; uint BlurStep; uint Level;
+    uint CameraAt; uint3 Unused;
+};
+
+struct Camera { float3 right; float tanX; float3 up; float tanY; float3 forward; float scale; float3 position; float offset; };
+
+SamplerState Linear : register(s0);
+SamplerState Point : register(s1);
+
+static const float Far = 60000.0;
+static const float Pi = 3.14159265;
+
+float Luma(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+float Max3(float3 c) { return max(c.r, max(c.g, c.b)); }
+float3 ToLinear(float3 c) { return c <= 0.04045 ? c / 12.92 : pow(abs(c + 0.055) / 1.055, 2.4); }
+float3 ToScreen(float3 c) { c = saturate(c); return c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1.0 / 2.4) - 0.055; }
+// The game already squeezed its light into a picture. This guesses the light back, so bright things count as lamps.
+float3 Expand(float3 c) { return c / (1.15 - Max3(c)); }
+float3 Compress(float3 c) { return c * 1.15 / (1.0 + Max3(c)); }
+
+float Noise(uint2 p, uint n) {
+    const float2 q = float2(p) + 5.588238 * float(n % 64);
+    return frac(52.9829189 * frac(dot(q, float2(0.06711056, 0.00583715))));
+}
+float2 Noise2(uint2 p, uint n) {
+    uint x = p.x * 1973u + p.y * 9277u + n * 26699u | 1u;
+    x = (x ^ 61u) ^ (x >> 16); x *= 9u; x ^= x >> 4; x *= 0x27d4eb2du; x ^= x >> 15;
+    const uint y = x * 1664525u + 1013904223u;
+    return float2(x & 0xffffff, (y >> 8) & 0xffffff) / 16777216.0;
+}
+
+float3 Place(Camera c, float2 uv, float z) {
+    const float2 n = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    return z * (c.forward + c.right * (n.x * c.tanX) + c.up * (n.y * c.tanY));
+}
+// Screen position and distance of a point relative to the camera.
+float3 Project(Camera c, float3 p) {
+    const float z = dot(c.forward, p);
+    const float w = max(z, 0.01);
+    return float3(dot(c.right, p) / (w * c.tanX) * 0.5 + 0.5, 0.5 - dot(c.up, p) / (w * c.tanY) * 0.5, z);
+}
+
+// ---------------------------------------------------------------- camera
+ByteAddressBuffer CameraNow : register(t0);
+StructuredBuffer<Camera> CameraBefore : register(t1);
+RWStructuredBuffer<Camera> Cameras : register(u0);
+
+[numthreads(1, 1, 1)]
+void PrepareCamera() {
+    Camera c;
+    if (CameraKnown) {
+        float4x4 m = float4x4(asfloat(CameraNow.Load4(CameraAt)), asfloat(CameraNow.Load4(CameraAt + 16)),
+                              asfloat(CameraNow.Load4(CameraAt + 32)), asfloat(CameraNow.Load4(CameraAt + 48)));
+        if (!Flipped) m = transpose(m);          // now every row gives one clip coordinate
+        const float x = length(m[0].xyz), y = length(m[1].xyz);
+        c.right = m[0].xyz / x; c.up = m[1].xyz / y; c.forward = normalize(m[3].xyz);
+        c.tanX = 1.0 / x; c.tanY = 1.0 / y;
+        c.scale = dot(m[2].xyz, c.forward); c.offset = m[2].w - c.scale * m[3].w;
+        c.position = -(c.right * (m[0].w / x) + c.up * (m[1].w / y) + c.forward * m[3].w);
+        if (PositionAt == 1) c.position -= asfloat(CameraNow.Load3(CameraAt + 80));
+        if (PositionAt == 2) c.position += asfloat(CameraNow.Load3(CameraAt + 64));
+    } else {
+        c.right = float3(1, 0, 0); c.up = float3(0, 1, 0); c.forward = float3(0, 0, 1); c.position = 0;
+        c.tanX = Projection.x; c.tanY = Projection.y; c.scale = Projection.z; c.offset = Projection.w;
+    }
+    Camera before = c;
+    if (!Reset) before = CameraBefore[0];
+    Cameras[0] = c; Cameras[1] = before;
+}
+
+StructuredBuffer<Camera> Cam : register(t0);
+
+// ---------------------------------------------------------------- depth and color
+#ifdef MSAA
+Texture2DMS<float> GameDepth : register(t1);
+#define DEPTH(p) GameDepth.Load(p, 0)
+#else
+Texture2D<float> GameDepth : register(t1);
+#define DEPTH(p) GameDepth.Load(int3(p, 0))
+#endif
+RWTexture2D<float> DistanceOut : register(u0);
+
+[numthreads(8, 8, 1)]
+void Distance(uint2 id : SV_DispatchThreadID) {
+    uint w, h;
+#ifdef MSAA
+    uint samples; GameDepth.GetDimensions(w, h, samples);
+#else
+    GameDepth.GetDimensions(w, h);
+#endif
+    const float d = DEPTH(min(id * uint2(w, h) / Size, uint2(w, h) - 1));
+    const float k = d - Cam[0].scale;
+    const float z = Cam[0].offset / (abs(k) < 1e-9 ? 1e-9 : k);
+    DistanceOut[id] = z > 0.0 && z < Far ? z : Far;
+}
+
+Texture2D<float> Z : register(t1);           // full size
+Texture2D<float4> Picture : register(t2);
+RWTexture2D<float> HalfZ : register(u0);
+RWTexture2D<float3> HalfColor : register(u1);
+
+[numthreads(8, 8, 1)]
+void Shrink(uint2 id : SV_DispatchThreadID) {
+    const uint2 p = id * 2;
+    // one real pixel, never a mix of near and far
+    HalfZ[id] = Z[min(p, Size - 1)];
+    float3 sum = 0;
+    for (uint i = 0; i < 4; ++i) sum += ToLinear(Picture[min(p + uint2(i & 1, i >> 1), Size - 1)].rgb);
+    HalfColor[id] = Expand(sum * 0.25);
+}
+
+// ---------------------------------------------------------------- normals
+RWTexture2D<float4> NormalOut : register(u0);
+
+float3 Slope(Camera c, int2 p, int reach) {
+    // The side that bends least belongs to the same surface.
+    const float z = Z[p];
+    const float3 here = Place(c, (p + 0.5) / Size, z);
+    const int2 l = max(p - int2(reach, 0), 0), r = min(p + int2(reach, 0), int2(Size) - 1);
+    const int2 t = max(p - int2(0, reach), 0), b = min(p + int2(0, reach), int2(Size) - 1);
+    const float zl = Z[l], zr = Z[r], zt = Z[t], zb = Z[b];
+    const float3 x = abs(zl - z) < abs(zr - z) ? here - Place(c, (l + 0.5) / Size, zl) : Place(c, (r + 0.5) / Size, zr) - here;
+    const float3 y = abs(zt - z) < abs(zb - z) ? here - Place(c, (t + 0.5) / Size, zt) : Place(c, (b + 0.5) / Size, zb) - here;
+    float3 n = cross(x, y);
+    const float len = length(n);
+    n = len > 1e-12 ? n / len : -normalize(here);
+    return dot(n, here) > 0.0 ? -n : n;
+}
+
+[numthreads(8, 8, 1)]
+void Normals(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0];
+    const int2 p = min(id * 2, Size - 1);
+    if (Z[p] >= Far) { NormalOut[id] = float4(0, 0, 0, 1); return; }
+    const float3 n = Slope(c, p, 1);
+    float3 sum = n;
+    static const int2 around[8] = {{3, 1}, {-1, 3}, {-3, -1}, {1, -3}, {6, 5}, {-5, 6}, {-6, -5}, {5, -6}};
+    for (uint i = 0; i < 8; ++i) {
+        const int2 q = clamp(p + around[i], 0, int2(Size) - 1);
+        if (abs(Z[q] - Z[p]) < 0.05 * Z[p]) sum += Slope(c, q, 1);
+    }
+    const float together = length(sum) / 9.0;                       // 1 on smooth things, low on grass and crowds
+    const float rough = saturate((1.0 - together) * 4.0);
+    const float3 wide = normalize(sum + Slope(c, p, 4) * 2.0 + 1e-6);
+    NormalOut[id] = float4(normalize(lerp(n, wide, saturate(rough * 1.5))), rough);
+}
+
+// ---------------------------------------------------------------- light from the surroundings
+Texture2D<float> Hz : register(t1);
+Texture2D<float4> N : register(t2);
+Texture2D<float3> ColorNow : register(t3);
+Texture2D<float3> ColorBefore : register(t4);
+RWTexture2D<float4> LightOut : register(u0);
+
+// Walks a ray through the picture. Returns where it hit, or a negative x.
+float3 March(Camera c, float3 from, float3 dir, float reach, uint steps, float shift, float curve, float thick) {
+    float last = 0.0;
+    for (uint i = 0; i < steps; ++i) {
+        const float t = reach * pow((i + shift) / steps, curve);
+        const float3 q = Project(c, from + dir * t);
+        if (q.z < 1.0 || any(q.xy != saturate(q.xy))) return float3(-1, 0, t);
+        const float behind = q.z - Hz.SampleLevel(Point, q.xy, 0);
+        if (behind > 0.004 * q.z && behind < thick + 0.02 * q.z + (t - last)) {
+            float lo = last, hi = t;
+            for (uint k = 0; k < 4; ++k) {
+                const float mid = (lo + hi) * 0.5;
+                const float3 m = Project(c, from + dir * mid);
+                if (m.z > Hz.SampleLevel(Point, m.xy, 0)) hi = mid; else lo = mid;
+            }
+            const float3 hit = Project(c, from + dir * hi);
+            return float3(hit.xy, hi);
+        }
+        last = t;
+    }
+    return float3(-1, 0, reach);
+}
+
+[numthreads(8, 8, 1)]
+void Bounce(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0], old = Cam[1];
+    const float z = Hz[id];
+    if (z >= Far) { LightOut[id] = float4(0, 0, 0, 1); return; }
+    const float4 n = N[id];
+    const float2 uv = (id * 2 + 0.5) / Size;
+    const float3 here = Place(c, uv, z), from = here + n.xyz * (0.004 * z + 0.5);
+    const float3 side = normalize(abs(n.z) < 0.9 ? cross(n.xyz, float3(0, 0, 1)) : cross(n.xyz, float3(1, 0, 0)));
+    const float3 front = cross(n.xyz, side);
+    const float reach = clamp(z * 1.4, 400.0, 5000.0), contact = clamp(z * 0.12, 30.0, 220.0);
+    float3 light = 0; float open = 0;
+    for (uint i = 0; i < Rays; ++i) {
+        const float2 e = frac(Noise2(id, 0) + float2(0.7548776662, 0.5698402909) * float(Frame * Rays + i));
+        const float r = sqrt(e.x), a = e.y * 2.0 * Pi;
+        const float3 dir = side * (r * cos(a)) + front * (r * sin(a)) + n.xyz * sqrt(1.0 - e.x);
+        const float3 hit = March(c, from, dir, reach, Steps, 0.35 + 0.65 * Noise(id, Frame + i * 7), 2.2, clamp(z * 0.05, 14.0, 60.0));
+        if (hit.x < 0.0) { open += 1.0; continue; }
+        // what was there a moment ago already holds its own bounced light, so light keeps bouncing
+        const float3 there = Place(c, hit.xy, Hz.SampleLevel(Point, hit.xy, 0));
+        const float3 was = Project(old, there + c.position - old.position);
+        const bool seen = all(was.xy == saturate(was.xy)) && !Reset;
+        const float3 got = seen ? ColorBefore.SampleLevel(Linear, was.xy, 0) : ColorNow.SampleLevel(Linear, hit.xy, 0);
+        light += min(got, 8.0);
+        open += smoothstep(0.0, 1.0, saturate(hit.z / contact));
+    }
+    LightOut[id] = float4(light, open) / Rays;
+}
+
+[numthreads(8, 8, 1)]
+void Reflect(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0];
+    const float z = Hz[id];
+    const float4 n = N[id];
+    LightOut[id] = 0;
+    if (z >= Far || n.w > 0.75) return;
+    const float3 here = Place(c, (id * 2 + 0.5) / Size, z), look = normalize(here);
+    const float2 e = Noise2(id, Frame % 64) * 2.0 - 1.0;
+    const float3 blur = (e.x * normalize(cross(n.xyz, look) + 1e-5) + e.y * n.xyz) * (0.01 + 0.10 * n.w);
+    const float3 dir = normalize(reflect(look, normalize(n.xyz + blur)));
+    const float toward = saturate(-dot(dir, look));                  // rays that come back at the camera show nothing
+    const float3 hit = March(c, here + n.xyz * (0.003 * z + 0.5), dir, clamp(z * 4.0, 1500.0, 14000.0), Steps * 3, Noise(id, Frame), 1.7, 20.0);
+    if (hit.x < 0.0) return;
+    const float2 edge = saturate(min(hit.xy, 1.0 - hit.xy) * 8.0);
+    const float sure = edge.x * edge.y * (1.0 - smoothstep(0.5, 0.95, toward)) * (1.0 - smoothstep(0.45, 0.75, n.w));
+    LightOut[id] = float4(min(ColorNow.SampleLevel(Linear, hit.xy, 0), 12.0) * sure, sure);
+}
+
+// ---------------------------------------------------------------- calm the noise
+Texture2D<float4> Fresh : register(t3);
+Texture2D<float4> History : register(t4);
+Texture2D<float> OldZ : register(t5);
+Texture2D<float> Age : register(t6);
+RWTexture2D<float> AgeOut : register(u1);
+
+[numthreads(8, 8, 1)]
+void Settle(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0], old = Cam[1];
+    const float z = Hz[id];
+    const float4 now = Fresh[id];
+    if (z >= Far) { LightOut[id] = now; AgeOut[id] = 0; return; }
+    const float3 was = Project(old, Place(c, (id * 2 + 0.5) / Size, z) + c.position - old.position);
+    float4 mean = 0, square = 0; float count = 0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
+            const int2 q = clamp(int2(id) + int2(x, y), 0, int2(Half) - 1);
+            if (abs(Hz[q] - z) > 0.08 * z) continue;
+            const float4 v = Fresh[q];
+            mean += v; square += v * v; count += 1.0;
+        }
+    mean /= count;
+    const float4 spread = sqrt(max(square / count - mean * mean, 0.0));
+    float age = 0; float4 past = now;
+    if (!Reset && all(was.xy == saturate(was.xy)) && abs(OldZ.SampleLevel(Point, was.xy, 0) - was.z) < 0.03 * was.z + 2.0) {
+        age = Age.SampleLevel(Point, was.xy, 0) * 32.0;
+        past = clamp(History.SampleLevel(Linear, was.xy, 0), mean - spread * 1.25 - 0.01, mean + spread * 1.25 + 0.01);
+    }
+    age = min(age + 1.0, 28.0);
+    LightOut[id] = lerp(past, now, 1.0 / age);
+    AgeOut[id] = age / 32.0;
+}
+
+[numthreads(8, 8, 1)]
+void Blur(uint2 id : SV_DispatchThreadID) {
+    const Camera c = Cam[0];
+    const float z = Hz[id];
+    const float4 mid = Fresh[id];
+    if (z >= Far) { LightOut[id] = mid; return; }
+    const float4 n = N[id];
+    const float3 here = Place(c, (id * 2 + 0.5) / Size, z);
+    float4 sum = mid * 4.0; float total = 4.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            const int2 q = int2(id) + int2(x, y) * int(BlurStep);
+            if (any(q < 0) || any(q >= int2(Half))) continue;
+            const float zq = Hz[q];
+            if (zq >= Far) continue;
+            const float off = abs(dot(Place(c, (q * 2 + 0.5) / Size, zq) - here, n.xyz));
+            float w = (x == 0 || y == 0) ? 2.0 : 1.0;
+            w *= exp(-off / (0.006 * z + 1.0)) * pow(saturate(dot(N[q].xyz, n.xyz)), lerp(24.0, 3.0, n.w));
+            sum += Fresh[q] * w; total += w;
+        }
+    LightOut[id] = sum / total;
+}
+
+// ---------------------------------------------------------------- glow
+Texture2D<float3> GlowIn : register(t1);
+Texture2D<float3> GlowWide : register(t2);
+Texture2D<float> GlowDistance : register(t3);
+RWTexture2D<float3> GlowOut : register(u0);
+
+[numthreads(8, 8, 1)]
+void GlowDown(uint2 id : SV_DispatchThreadID) {
+    uint w, h; GlowOut.GetDimensions(w, h);
+    const float2 uv = (id + 0.5) / float2(w, h), d = 0.5 / float2(w, h);
+    float3 sum = 0; float total = 0;
+    for (uint i = 0; i < 4; ++i) {
+        float3 s = GlowIn.SampleLevel(Linear, uv + d * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), 0);
+        float k = 1.0;
+        if (Level == 0) {                                            // only lamps and bright sky, without sparkles
+            const float l = Max3(s);
+            s *= smoothstep(1.8, 5.0, l); k = 1.0 / (1.0 + l);
+            if (GlowDistance.SampleLevel(Point, uv + d * float2(i & 1 ? 1 : -1, i & 2 ? 1 : -1), 0) >= Far * 0.5) s *= 0.12;
+        }
+        sum += s * k; total += k;
+    }
+    GlowOut[id] = min(sum / total, 24.0);
+}
+
+[numthreads(8, 8, 1)]
+void GlowUp(uint2 id : SV_DispatchThreadID) {
+    uint w, h; GlowOut.GetDimensions(w, h);
+    uint a, b; GlowWide.GetDimensions(a, b);
+    const float2 uv = (id + 0.5) / float2(w, h), d = 1.0 / float2(a, b);
+    float3 wide = 0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) wide += GlowWide.SampleLevel(Linear, uv + d * float2(x, y), 0) * ((2 - abs(x)) * (2 - abs(y)));
+    // the plain average keeps its brightness, glow adds up
+    GlowOut[id] = GlowIn[id] * 0.5 + wide / 16.0 * (Level == 1 ? 0.5 : 1.0);
+}
+
+// How bright the whole picture is. It follows slowly, like eyes do.
+RWStructuredBuffer<float> MoodOut : register(u0);
+StructuredBuffer<float> MoodBefore : register(t2);
+
+[numthreads(1, 1, 1)]
+void Mood() {
+    uint w, h; GlowIn.GetDimensions(w, h);
+    float sum = 0;
+    for (uint y = 0; y < h; ++y)
+        for (uint x = 0; x < w; ++x) sum += log2(Luma(GlowIn[uint2(x, y)]) + 0.002);
+    const float now = exp2(sum / float(w * h));
+    MoodOut[0] = Reset ? now : lerp(MoodBefore[0], now, 0.04);
+}
+
+// Dust in the air below lamps: every place looks up and collects the lamps it would be lit by.
+[numthreads(8, 8, 1)]
+void Beams(uint2 id : SV_DispatchThreadID) {
+    uint w, h; GlowOut.GetDimensions(w, h);
+    const float2 size = float2(w, h), uv = (id + 0.5) / size;
+    const Camera c = Cam[0];
+    float2 up = float2(0, -1);
+    if (CameraKnown) up = float2(c.right.z / c.tanX * size.x, -c.up.z / c.tanY * size.y) / size.y;
+    const float upright = saturate(length(up) * 1.5);                // nothing when looking straight up or down
+    up = normalize(up + float2(0, -1e-4));
+    float3 sum = 0; float total = 0;
+    for (int a = -3; a <= 3; ++a) {
+        const float s = sin(a * 0.11), k = cos(a * 0.11);
+        const float2 way = float2(up.x * k - up.y * s, up.x * s + up.y * k) * float2(size.y / size.x, 1.0);
+        const float side = exp(-a * a * 0.22);
+        for (uint i = 0; i < 14; ++i) {
+            const float t = (i + 0.5) / 14.0;
+            const float2 at = uv + way * (t * 0.42);
+            const float fade = side * (1.0 - t) * (1.0 - t);
+            if (all(at == saturate(at))) sum += GlowIn.SampleLevel(Linear, at, 0) * fade;
+            total += fade;
+        }
+    }
+    GlowOut[id] = sum / total * upright;
+}
+
+// ---------------------------------------------------------------- put it together
+Texture2D<float4> NormalHalf : register(t3);
+Texture2D<float> DistanceHalf : register(t4);
+Texture2D<float4> Light : register(t5);
+Texture2D<float4> Mirror : register(t6);
+Texture2D<float3> Glow : register(t7);
+Texture2D<float3> GlowFar : register(t8);
+Texture2D<float3> Beam : register(t9);
+Texture2D<float3> Average : register(t10);
+StructuredBuffer<float> MoodNow : register(t11);
+RWTexture2D<float4> Final : register(u0);
+RWTexture2D<float3> Keep : register(u0);
+
+// The half size light, taken only from pixels at the same distance.
+void Gather(uint2 p, float z, out float4 light, out float4 mirror, out float4 normal) {
+    const float2 at = (float2(p) - 0.5) * 0.5;
+    const int2 base = int2(floor(at)); const float2 f = at - base;
+    light = 0; mirror = 0; normal = 0; float total = 0;
+    for (uint i = 0; i < 4; ++i) {
+        const int2 o = int2(i & 1, i >> 1), q = clamp(base + o, 0, int2(Half) - 1);
+        float w = (o.x ? f.x : 1.0 - f.x) * (o.y ? f.y : 1.0 - f.y) + 0.02;
+        w /= 0.002 + abs(DistanceHalf[q] - z) / z;
+        light += Light[q] * w; mirror += Mirror[q] * w; normal += NormalHalf[q] * w; total += w;
+    }
+    light /= total; mirror /= total; normal /= total;
+}
+
+// Lamps glow in the dark. In daylight the game's own glow is enough.
+float Night() { return clamp(0.10 / max(MoodNow[0], 1e-3), 0.12, 1.0); }
+
+float3 Relight(float3 c, uint2 p, float2 uv, float z) {
+    if (z < Far) {
+        float4 light, mirror, n;
+        Gather(p, z, light, mirror, n);
+        const float3 look = normalize(Place(Cam[0], uv, z));
+        const float3 paint = c / (Max3(c) + 0.12);                   // the surface's own color, without the light on it
+        const float shade = lerp(1.0, pow(saturate(light.a), 1.8), AoStrength);
+        // bright places already get plenty of light
+        c = c * shade + paint * light.rgb * (GiStrength * 1.6 * shade / (1.0 + 0.8 * Luma(c)));
+        const float face = 1.0 - saturate(-dot(normalize(n.xyz + 1e-6), look));
+        float shine = saturate((0.09 + 0.91 * face * face * face * face * face) * ReflectionStrength);
+        // the pitch lies at height zero and only shines a little, like damp grass
+        const float height = dot(Place(Cam[0], uv, z), float3(0, 0, 1)) + Cam[0].position.z;
+        if (CameraKnown && n.z > 0.9 && abs(height) < 25.0) shine *= 0.18;
+        c = c * (1.0 - mirror.a * shine) + mirror.rgb * shine;
+    }
+    const float air = (1.0 - exp(-min(z, 12000.0) / 9000.0)) * HazeStrength;
+    c += GlowFar.SampleLevel(Linear, uv, 0) * (air * 0.5 * Night());
+    // dust shows in the dark and in front of far things
+    c += Beam.SampleLevel(Linear, uv, 0) * (BeamStrength * 1.1 * saturate(z / 5000.0) * Night() * 1.4);
+    return c;
+}
+
+float3 Grade(float3 c, float2 uv, float z) {
+    const float before = Luma(c);
+    // Bright arenas go down a lot, night arenas stay as they are.
+    c *= Exposure * clamp(pow(0.10 / max(MoodNow[0], 1e-3), 0.55), 0.42, 1.05);
+    // A deep sky: everything below cloud white gets darker and richer.
+    const float sky = smoothstep(Far * 0.35, Far * 0.9, z);
+    const float flatness = (Max3(c) - min(c.r, min(c.g, c.b))) / (Max3(c) + 1e-4);      // 0 in clouds, high in blue sky
+    c *= lerp(1.0, lerp(0.85, 0.5, flatness), sky);
+    // shape: pull small areas away from their surroundings
+    const float around = max(Luma(Average.SampleLevel(Linear, uv, 0)), 1e-3);
+    c *= pow(clamp(before / around, 0.4, 2.0), 0.18 * (1.0 - sky));
+    // film curve around middle gray, with a soft end in the blacks
+    const float m = max(Luma(c), 1e-4);
+    const float curved = 0.17 * pow(m / 0.17, Contrast) * (m / (m + 0.004));
+    c *= curved / m;
+    // cool shadows, warm lights
+    const float t = saturate(curved / (curved + 0.35));
+    c *= lerp(float3(0.88, 0.98, 1.16), float3(1.05, 1.0, 0.92), smoothstep(0.08, 0.7, t));
+    // emerald instead of yellow green
+    const float green = saturate((c.g - c.b * 1.25) / (c.g + 1e-4)) * saturate((c.g * 1.15 - c.r) / (c.g + 1e-4) * 4.0);
+    c.r *= 1.0 - 0.28 * green; c.g *= 1.0 + 0.04 * green;
+    const float gray = Luma(c);
+    const float vivid = 1.0 - saturate((Max3(c) - min(c.r, min(c.g, c.b))) / (Max3(c) + 1e-4));
+    return max(lerp(gray.xxx, c, 1.0 + (Saturation - 1.0) * (0.5 + vivid)), 0.0);
+}
+
+float3 Crisp(uint2 p) {
+    const float3 m = Picture[p].rgb;
+    const float3 a = Picture[uint2(p.x, max(p.y, 1) - 1)].rgb, b = Picture[uint2(p.x, min(p.y + 1, Size.y - 1))].rgb;
+    const float3 l = Picture[uint2(max(p.x, 1) - 1, p.y)].rgb, r = Picture[uint2(min(p.x + 1, Size.x - 1), p.y)].rgb;
+    const float3 low = min(m, min(min(a, b), min(l, r))), high = max(m, max(max(a, b), max(l, r)));
+    const float3 room = sqrt(saturate(min(low, 1.0 - high) / max(high, 1e-3)));
+    const float3 k = -room * lerp(0.0, 0.2, Sharpness);
+    return saturate((m + (a + b + l + r) * k) / (1.0 + 4.0 * k));
+}
+
+[numthreads(8, 8, 1)]
+void Compose(uint2 id : SV_DispatchThreadID) {
+    const float2 uv = (id + 0.5) / Size;
+    const float z = Z[id];
+    float3 c = Relight(Expand(ToLinear(Crisp(id))), id, uv, z);
+    c += Glow.SampleLevel(Linear, uv, 0) * (BloomStrength * 0.16 * Night());
+    c = lerp(c, Grade(c, uv, z), GradeStrength);
+    const float noise = (Noise(id, Frame) - 0.5) / 255.0;            // hides color steps in dark skies
+    Final[id] = float4(saturate(ToScreen(Compress(c)) + noise), Picture[id].a);
+}
+
+// What the next frame's rays see: this picture with its bounced light, before the film look.
+[numthreads(8, 8, 1)]
+void Remember(uint2 id : SV_DispatchThreadID) {
+    const uint2 p = min(id * 2, Size - 1);
+    const float2 uv = (p + 0.5) / Size;
+    const float z = DistanceHalf[id];
+    float3 c = GlowIn[id];
+    if (z < Far) {
+        const float4 light = Light[id];
+        const float3 paint = c / (Max3(c) + 0.12);
+        c = c * lerp(1.0, pow(saturate(light.a), 1.8), AoStrength) + paint * min(light.rgb, 6.0) * (GiStrength * 1.6 / (1.0 + 0.8 * Luma(c)));
+    }
+    Keep[id] = min(c, 24.0);
+}

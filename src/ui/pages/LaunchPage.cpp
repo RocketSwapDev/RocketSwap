@@ -15,6 +15,7 @@
 #include "backend/WheelTrim.h"
 #include "backend/Appearance.h"
 #include "backend/EngineStyle.h"
+#include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "ui/pages/CustomTexturesPage.h"
 #include "update/GameKeys.h"
@@ -58,10 +59,10 @@ bool GameProcessRunning() {
     CloseHandle(snapshot); return found;
 }
 // Watches for the game after the launcher accepted the request (RS-L05).
-std::shared_ptr<std::atomic<int>> WatchGameStart() {
+std::shared_ptr<std::atomic<int>> WatchGameStart(int seconds) {
     auto state = std::make_shared<std::atomic<int>>(0);
-    std::thread([state] {
-        for (int second = 0; second < kGameStartWaitSeconds; ++second) {
+    std::thread([state, seconds] {
+        for (int second = 0; second < seconds; ++second) {
             if (GameProcessRunning()) { state->store(1); return; }
             std::this_thread::sleep_for(std::chrono::seconds(1));
         }
@@ -187,10 +188,16 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
             lastLaunchError_.clear();
             launchLockedUntil_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             watchedLauncher_ = backend::PlatformLabel(context.state->launch.platform);
-            gameStartWatch_ = WatchGameStart();
+            const auto engine = backend::LoadEngineStyle();
+            pickInEpic_ = engine.Offline() && !engine.epicNoEac && context.state->launch.platform == backend::LaunchPlatform::Epic;
+            gameStartWatch_ = WatchGameStart(pickInEpic_ ? 180 : kGameStartWaitSeconds);
             if (!result.second.empty()) {
                 LogWarning("Launch", result.second);
                 PushToast(ToastTone::Warning, "Rocket League is starting", result.second);
+            } else if (pickInEpic_) {
+                LogInfo("Launch", "UE6 Offline is ready. In Epic, open your Library, click the three dots on Rocket League and pick \"Launch without Anti-Cheat\".");
+                PushToast(ToastTone::Info, "One click left in Epic",
+                          "Library > three dots on Rocket League > Launch without Anti-Cheat");
             } else {
                 LogInfo("Launch", "Rocket League launch request was sent successfully.");
                 PushToast(ToastTone::Success, "Rocket League is starting",
@@ -207,7 +214,7 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
     }
     // RS-L05: the launcher accepted the request but the game never started.
     if (gameStartWatch_ && gameStartWatch_->load() != 0) {
-        if (gameStartWatch_->load() == 2) {
+        if (gameStartWatch_->load() == 2 && !pickInEpic_) {
             LogWarningDetailed("Launch", kGameNotStarted,
                 GameNotStartedTechnical(watchedLauncher_, kGameStartWaitSeconds));
             lastLaunchError_ = kGameNotStarted;
@@ -284,7 +291,8 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
                 std::max(copyHeight, actionHeight);
             // The launch step and its bar, until the game opens.
             auto progress = launching_ ? backend::launchProgress.Now() : backend::LaunchProgress::View{};
-            if (!launching_ && gameStartWatch_) progress = {true, "Waiting for Rocket League to open", 1.0f};
+            if (!launching_ && gameStartWatch_) progress = {true, pickInEpic_
+                ? "Now in Epic: Library > three dots on Rocket League > Launch without Anti-Cheat" : "Waiting for Rocket League to open", 1.0f};
             const float barHeight = std::round(6.0f * scale);
             const float progressHeight = progress.active ? m.xl + type::LineHeight(type::Role::Secondary) + m.sm + barHeight : 0.0f;
             const ImRect hero = TakeTop(area, std::ceil(bodyHeight + progressHeight + m.x3l * 2.0f));
