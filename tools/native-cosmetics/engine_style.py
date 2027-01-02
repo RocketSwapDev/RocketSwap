@@ -397,12 +397,14 @@ def put(package,export,values):
 SHADING=dict(OcclusionScale=7.,MinOcclusion=.2,OcclusionQuality='AO_High')
 # With world settings off, the filter's own values count. They keep the field in
 # focus, and only light that is brighter than white (2, like the arenas) glows.
-GRADE=dict(bUseWorldSettings=False,TonemapperType='Tonemapper_Filmic',SceneDesaturation=.04,MinBlurAmount=0.,
+GRADE=dict(bUseWorldSettings=False,TonemapperType='Tonemapper_Filmic',SceneDesaturation=0.,MinBlurAmount=0.,
            MaxFarBlurAmount=.3,BloomWeightSmall=.25,BloomWeightMedium=.3,BloomWeightLarge=.35)
 BLOOM_THRESHOLD=2.
-COOL_SHADOWS=(.012,.006,-.012)
+# Taken off the picture first, which makes shadows deep and a little blue.
+COOL_SHADOWS=(.02,.015,-.001)
 # The engine's own value is .8, which turns everything above 80% into plain white.
-HIGHLIGHTS=(.9,.9,.9)
+# Higher is darker: the sky keeps its blue and lamps keep their shape.
+HIGHLIGHTS=(1.25,1.25,1.3)
 # Startup.upk has no name for that setting. This one belongs to an empty test filter
 # that nothing uses, and is just as long.
 SPARE_NAME='TestPostProcess'

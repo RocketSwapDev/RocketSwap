@@ -151,7 +151,7 @@ add_executable(RocketSwap WIN32 ${ROCKETSWAP_SOURCES} "${CMAKE_CURRENT_SOURCE_DI
 set_source_files_properties("${offline_gen}/layer.rc" PROPERTIES OBJECT_DEPENDS "${offline_gen}/RocketSwap.OfflineGraphics.dll")
 add_dependencies(RocketSwap RocketSwapOfflineGraphics)
 # Finding the game's camera, and how the layer gets in and out of the game folder.
-add_executable(RocketSwapOfflineGraphicsContracts EXCLUDE_FROM_ALL tools/offline-graphics/test.cpp tools/offline-graphics/effects.cpp ${offline_headers})
+add_executable(RocketSwapOfflineGraphicsContracts EXCLUDE_FROM_ALL tools/offline-graphics-test.cpp tools/offline-graphics/effects.cpp ${offline_headers})
 target_include_directories(RocketSwapOfflineGraphicsContracts PRIVATE src tools/offline-graphics "${offline_gen}")
 target_compile_definitions(RocketSwapOfflineGraphicsContracts PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_link_libraries(RocketSwapOfflineGraphicsContracts PRIVATE dxguid)
