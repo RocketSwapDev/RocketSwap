@@ -30,7 +30,7 @@
 Get it at **[rocketswap.dev](https://rocketswap.dev/)**.
 
 > [!IMPORTANT]
-> RocketSwap is a fan-made project. It is **not affiliated with, endorsed by or supported by Psyonix or Epic Games**. Rocket League and its items are trademarks of their owners. RocketSwap changes game files and memory on your own computer: use it at your own risk, and only with a copy of the game you own.
+> RocketSwap is a fan-made project. It is **not affiliated with, endorsed by or supported by Psyonix or Epic Games**. Rocket League, its items, Unreal Engine and their logos are trademarks of their owners. RocketSwap changes game files and memory on your own computer: use it at your own risk, and only with a copy of the game you own.
 
 <p align="center"><img src=".github/readme/divider.svg" width="100%" alt=""></p>
 

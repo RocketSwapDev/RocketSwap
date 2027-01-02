@@ -432,8 +432,10 @@ void Shell::DrawPage(const ImRect& bounds) {
     const size_t index = static_cast<size_t>(state.page);
     IPage* page = index < pages_.size() ? pages_[index].get() : nullptr;
     if (page != nullptr) {
+        const auto drawn = state.page;
         page->Draw(bounds, context_);
-        context_.requestedSection = -1;
+        // A page that opens another one can pick the section there.
+        if (state.page == drawn) context_.requestedSection = -1;
     }
 }
 

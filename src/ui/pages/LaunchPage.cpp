@@ -18,6 +18,7 @@
 #include "backend/OfflineGraphics.h"
 #include "backend/AerialTrainer.h"
 #include "ui/pages/CustomTexturesPage.h"
+#include "ui/pages/UnrealEnginePage.h"
 #include "update/GameKeys.h"
 #include <cmath>
 #include <cstdio>
@@ -353,7 +354,10 @@ void LaunchPage::Draw(const ImRect& content, PageContext& context) {
             }
             switch (DrawGraphicsPrompt(game.running)) {
                 case GraphicsPromptChoice::Launch: start = !launch.disabled; break;
-                case GraphicsPromptChoice::Settings: context.state->Navigate(app::PageId::UnrealEngine); break;
+                case GraphicsPromptChoice::Settings:
+                    context.state->Navigate(app::PageId::UnrealEngine);
+                    context.requestedSection = UnrealEnginePage::GraphicsTab;
+                    break;
                 case GraphicsPromptChoice::None: break;
             }
             if (start) {
